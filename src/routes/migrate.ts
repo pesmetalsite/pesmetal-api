@@ -1,6 +1,7 @@
 /**
  * Migration endpoint — adiciona colunas no_automation e is_favorite
  * POST /migrate/contacts
+ * POST /migrate/sql — executa SQL raw
  */
 import { json, readBody } from '../lib/http.js';
 import { pool } from '../lib/db.js';
@@ -29,6 +30,22 @@ export const migrateRouter = asyncHandler(async (req, res, url) => {
         return json(res, 200, { ok: true, message: 'Columns already exist' });
       }
       return json(res, 500, { error: e.message });
+    }
+  }
+
+  // POST /migrate/sql — executa SQL arbitrário (temporário)
+  if (path === '/migrate/sql' && req.method === 'POST') {
+    const body = await readBody(req);
+    const sql = body?.sql;
+    if (!sql || typeof sql !== 'string') {
+      return json(res, 400, { error: 'sql required' });
+    }
+
+    try {
+      const result = await pool.query(sql);
+      return json(res, 200, { ok: true, rows: result.rowCount, data: result.rows });
+    } catch (e: any) {
+      return json(res, 500, { error: e.message, code: e.code });
     }
   }
 
