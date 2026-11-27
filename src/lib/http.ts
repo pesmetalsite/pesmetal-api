@@ -3,6 +3,8 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
+import { ApiError } from './errors.js';
+
 export function corsHeaders() {
   return {
     'Access-Control-Allow-Origin': '*',
@@ -23,8 +25,19 @@ export function json(res: ServerResponse, status: number, body: any) {
 export async function readBody(req: IncomingMessage): Promise<any> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on('data', c => chunks.push(Buffer.from(c)));
+    const maxBytes = 1024 * 1024;
+    let bytes = 0;
+    req.on('data', (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes <= maxBytes) {
+        chunks.push(chunk);
+      } else {
+        chunks.length = 0;
+        reject(new ApiError(413, 'validation_error', 'Corpo da requisição excede 1 MB'));
+      }
+    });
     req.on('end', () => {
+      if (bytes > maxBytes) return;
       const raw = Buffer.concat(chunks).toString('utf8');
       if (!raw) return resolve({});
       try { resolve(JSON.parse(raw)); }

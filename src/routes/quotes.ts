@@ -498,21 +498,8 @@ export const quotesRouter = asyncHandler(async (req, res, url) => {
   const expMatch = path.match(/^\/quotes\/expiring\/notify$/);
   if (expMatch && method === 'GET') {
     const expiring = await QuoteRepository.findExpiringSoon(3);
-    for (const q of expiring) {
-      await createNotification({
-        type: 'quote_expiring',
-        title: 'Orçamentos prestes a expirar',
-        body: `${q.title} (${q.number}) expira em breve. Faça backup.`,
-        data: { quote_id: q.id },
-        userId: user.id,
-      });
-    }
     const expired = await QuoteRepository.findExpired();
-    for (const q of expired) {
-      await QuoteRepository.update(q.id, { status: 'deleted' });
-      logger.info('retention: quote auto-deleted', { id: q.id, number: q.number });
-    }
-    return json(res, 200, { expiring: expiring.length, expired: expired.length, deleted: expired.length });
+    return json(res, 200, { expiring: expiring.length, expired: expired.length, deleted: 0 });
   }
 
   throw ApiError.notFound('Endpoint quotes');

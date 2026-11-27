@@ -6,6 +6,8 @@ import { authenticate } from '../lib/auth.js';
 import { q, qe } from '../lib/db.js';
 import { ApiError, asyncHandler } from '../lib/errors.js';
 
+const trackingKeys = ['meta_pixel_id', 'google_analytics_id', 'gtm_id'] as const;
+
 async function getAll(table: string) {
   const rows = (await q(`SELECT key, value FROM ${table}`)) as any[];
   return Object.fromEntries(rows.map(r => [r.key, r.value]));
@@ -35,14 +37,15 @@ export const settingsRouter = asyncHandler(async (req, res, url) => {
   }
 
   if (path === '/settings/integrations' && method === 'GET') {
-    const out = await getAll('integration_settings');
-    out.evolution_api_key_set = !!process.env.EVOLUTION_API_KEY;
+    const settings = await getAll('integration_settings');
+    const out = Object.fromEntries(trackingKeys.map(key => [key, settings[key] ?? '']));
     return json(res, 200, { settings: out });
   }
   if (path === '/settings/integrations' && method === 'PUT') {
     if (user.role === 'atendente') throw ApiError.forbidden();
     const body = await readBody(req);
-    await upsertAll('integration_settings', body);
+    const fields = Object.fromEntries(trackingKeys.filter(key => key in body).map(key => [key, body[key]]));
+    await upsertAll('integration_settings', fields);
     return json(res, 200, { ok: true });
   }
 

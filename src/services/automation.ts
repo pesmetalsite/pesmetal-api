@@ -526,7 +526,7 @@ async function runNode(ctx: HandlerContext, nodeId: string, input?: string): Pro
 }
 
 export async function pauseAutomation(conversationId: string) {
-  await ConversationRepository.update(conversationId, { automation_status: 'paused', status: 'human', current_node: null });
+  await ConversationRepository.update(conversationId, { automation_status: 'paused', status: 'human' });
 }
 
 export async function resumeAutomation(conversationId: string) {

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc || (mkdir -p dist && echo 'build fallback')",
+    "build": "tsc",
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
     "db:migrate": "tsx src/lib/migrate.ts",

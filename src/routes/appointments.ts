@@ -28,7 +28,7 @@ export const appointmentsRouter = asyncHandler(async (req, res, url) => {
 
   const idMatch = path.match(/^\/appointments\/([^\/]+)$/);
   if (idMatch && method === 'PUT') {
-    const body = await readBody(req);
+    const body = parseBody(CreateAppointmentSchema.partial(), await readBody(req));
     await AppointmentRepository.update(idMatch[1], body);
     publish('appointments', 'updated', { id: idMatch[1], ...body });
     return json(res, 200, { ok: true });

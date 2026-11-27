@@ -10,10 +10,15 @@ import { createNotification } from '../services/notifications.js';
 import { logger } from '../lib/logger.js';
 
 function isBusinessHour(): boolean {
-  const now = new Date();
-  const day = now.getDay();
-  const hour = now.getHours();
-  if (day === 0 || day === 6) return false;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Sao_Paulo',
+    weekday: 'short',
+    hour: 'numeric',
+    hourCycle: 'h23',
+  }).formatToParts(new Date());
+  const day = parts.find(part => part.type === 'weekday')?.value;
+  const hour = Number(parts.find(part => part.type === 'hour')?.value);
+  if (day === 'Sat' || day === 'Sun') return false;
   return hour >= 8 && hour < 18;
 }
 
@@ -41,42 +46,25 @@ async function resolveInstanceId(value?: string): Promise<string | undefined> {
 export async function webhookHandler(req: any, res: any, url: URL) {
   const path = url.pathname;
 
-  if (path === '/webhook/evolution' && req.method === 'POST') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true }));
-
-    let body: any;
-    try { body = await readBody(req); } catch { return; }
-    try {
-      await handleEvolutionEvent(body);
-    } catch (e: any) {
-      logger.error('webhook processing failed', { error: String(e?.message || e) });
-    }
-    return;
-  }
-
-  if (path === '/webhook/evolution' && req.method === 'GET') {
-    return json(res, 200, { ok: true, endpoint: 'evolution', method: 'POST expected' });
-  }
-
-  // GET/POST /webhook/evolution/:instanceId — webhook de instância específica
-  const instMatch = path.match(/^\/webhook\/evolution\/([a-zA-Z0-9_]+)$/);
-  if (instMatch) {
+  const instanceMatch = path.match(/^\/webhook\/evolution\/([a-zA-Z0-9_]+)$/);
+  if (path === '/webhook/evolution' || instanceMatch) {
     if (req.method === 'GET') {
-      return json(res, 200, { ok: true, endpoint: 'evolution-instance', instanceId: instMatch[1], method: 'POST expected' });
+      return json(res, 200, {
+        ok: true,
+        endpoint: instanceMatch ? 'evolution-instance' : 'evolution',
+        ...(instanceMatch && { instanceId: instanceMatch[1] }),
+        method: 'POST expected',
+      });
     }
     if (req.method === 'POST') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true }));
-      let body: any;
-      try { body = await readBody(req); } catch { return; }
+      const body = await readBody(req);
       try {
-        body._instanceId = instMatch[1];
-        await handleEvolutionEvent(body);
-      } catch (e: any) {
-        logger.error('webhook multi-instance failed', { instanceId: instMatch[1], error: String(e?.message || e) });
+        await handleEvolutionEvent(instanceMatch ? { ...body, _instanceId: instanceMatch[1] } : body);
+        return json(res, 200, { ok: true });
+      } catch (error) {
+        logger.error('webhook processing failed', { error: String(error) });
+        return json(res, 500, { error: 'Falha ao processar evento' });
       }
-      return;
     }
   }
 

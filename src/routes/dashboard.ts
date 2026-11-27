@@ -35,7 +35,7 @@ export const dashboardRouter = asyncHandler(async (req, res, url) => {
       lost: await count(`SELECT COUNT(*)::int as c FROM leads WHERE status = 'lost' AND created_at BETWEEN $1 AND $2`, dateFrom, dateTo),
       conversion_rate: Math.round((won / total) * 100),
       pipeline_value: Number(((await q1(`SELECT COALESCE(SUM(estimated_value),0) as v FROM leads WHERE status = 'active'`)) as any)?.v ?? 0),
-      won_value: Number(((await q1(`SELECT COALESCE(SUM(amount),0) as v FROM quotes WHERE status = 'approved'`)) as any)?.v ?? 0),
+      won_value: Number(((await q1(`SELECT COALESCE(SUM(amount),0) as v FROM quotes WHERE status = 'accepted'`)) as any)?.v ?? 0),
     };
     return json(res, 200, { metrics, range: { from: dateFrom, to: dateTo } });
   }
