@@ -5,7 +5,7 @@
 
 import http from 'node:http';
 import { URL } from 'node:url';
-import { migrate, seedDefaults } from './lib/db.js';
+import { migrate, q1, seedDefaults } from './lib/db.js';
 import { ensureAdminUser } from './lib/auth.js';
 import { logger } from './lib/logger.js';
 import { ApiError, serializeError } from './lib/errors.js';
@@ -70,6 +70,16 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
 
   try {
+    if (pathname === '/ready' && req.method === 'GET') {
+      try {
+        await q1('SELECT 1');
+        return res.end(JSON.stringify({ ok: true }));
+      } catch {
+        res.writeHead(503);
+        return res.end(JSON.stringify({ ok: false }));
+      }
+    }
+
     if (pathname === '/health') {
       return res.end(JSON.stringify({
         ok: true,

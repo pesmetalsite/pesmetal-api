@@ -7,7 +7,13 @@ import jwt from 'jsonwebtoken';
 import { q, q1, qe } from './db.js';
 import { nanoid } from 'nanoid';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'change-me-in-production';
+function readJwtSecret(): string {
+  const secret = process.env.JWT_SECRET?.trim();
+  if (!secret) throw new Error('JWT_SECRET deve ser configurado');
+  return secret;
+}
+
+const JWT_SECRET = readJwtSecret();
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 const BCRYPT_ROUNDS = parseInt(process.env.BCRYPT_ROUNDS || '10');
 
