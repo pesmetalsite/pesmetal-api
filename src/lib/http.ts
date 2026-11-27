@@ -22,7 +22,7 @@ export function json(res: ServerResponse, status: number, body: any) {
   res.end(JSON.stringify(body));
 }
 
-export async function readBody(req: IncomingMessage): Promise<any> {
+export async function readRawBody(req: IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     const maxBytes = 1024 * 1024;
@@ -38,13 +38,17 @@ export async function readBody(req: IncomingMessage): Promise<any> {
     });
     req.on('end', () => {
       if (bytes > maxBytes) return;
-      const raw = Buffer.concat(chunks).toString('utf8');
-      if (!raw) return resolve({});
-      try { resolve(JSON.parse(raw)); }
-      catch { resolve({ raw }); }
+      resolve(Buffer.concat(chunks));
     });
     req.on('error', reject);
   });
+}
+
+export async function readBody(req: IncomingMessage): Promise<any> {
+  const raw = (await readRawBody(req)).toString('utf8');
+  if (!raw) return {};
+  try { return JSON.parse(raw); }
+  catch { return { raw }; }
 }
 
 export function getQuery(url: URL) {

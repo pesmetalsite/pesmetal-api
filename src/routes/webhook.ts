@@ -1,12 +1,13 @@
 /**
  * Webhook da Evolution API — refatorado com idempotência + anti-loop.
  */
-import { json, readBody } from '../lib/http.js';
+import { json, readBody, readRawBody } from '../lib/http.js';
 import { q1, qe } from '../lib/db.js';
 import { findOrCreateContactId, createLead, recordEvent } from '../services/crm.js';
 import { ConversationRepository, MessageRepository } from '../repositories/conversationRepo.js';
 import { startAutomation, processIncomingMessage } from '../services/automation.js';
 import { createNotification } from '../services/notifications.js';
+import { readWaAkgEvent, waAkgSelected } from '../services/waAkg.js';
 import { logger } from '../lib/logger.js';
 
 function isBusinessHour(): boolean {
@@ -45,6 +46,14 @@ async function resolveInstanceId(value?: string): Promise<string | undefined> {
 
 export async function webhookHandler(req: any, res: any, url: URL) {
   const path = url.pathname;
+
+  if (path === '/webhook/wa-akg' && req.method === 'POST' && waAkgSelected()) {
+    const event = readWaAkgEvent(await readRawBody(req), req.headers['x-webhook-signature']);
+    if (event) await handleEvolutionEvent(event);
+    return json(res, 200, { ok: true });
+  }
+
+  if (waAkgSelected()) return json(res, 404, { error: 'Webhook não encontrado' });
 
   const instanceMatch = path.match(/^\/webhook\/evolution\/([a-zA-Z0-9_]+)$/);
   if (path === '/webhook/evolution' || instanceMatch) {

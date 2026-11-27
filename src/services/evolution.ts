@@ -3,7 +3,7 @@
  * Toda comunicação com a Evolution API passa por aqui.
  * O resto do sistema NÃO deve fazer fetch direto para a Evolution API.
  */
-import { nanoid } from 'nanoid';
+import { sendWaAkgText, waAkgSelected } from './waAkg.js';
 
 const DEFAULT_INSTANCE = process.env.EVOLUTION_INSTANCE || 'pesmetal-main';
 
@@ -70,6 +70,7 @@ export const Evolution = {
   },
 
   async sendText({ number, text, delay, instanceName }: SendTextInput) {
+    if (waAkgSelected()) return sendWaAkgText(number, text);
     return call(`/message/sendText/${resolveInstance(instanceName)}`, 'POST', {
       number,
       text,
@@ -78,6 +79,7 @@ export const Evolution = {
   },
 
   async sendMedia({ number, mediaType, media, fileName, caption, instanceName }: SendMediaInput) {
+    if (waAkgSelected()) throw new Error('Envio de arquivos pelo WA-AKG ainda indisponivel');
     return call(`/message/sendMedia/${resolveInstance(instanceName)}`, 'POST', {
       number,
       mediatype: mediaType,
