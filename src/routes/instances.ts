@@ -4,6 +4,7 @@
 import { json, readBody } from '../lib/http.js';
 import { authenticate } from '../lib/auth.js';
 import { q, q1, qe } from '../lib/db.js';
+import { provisionWaAkg, waAkgSelected, waAkgSession, waAkgStatus, waAkgQr, waAkgWebhook } from '../services/waAkg.js';
 import { ApiError, asyncHandler } from '../lib/errors.js';
 
 export const instancesRouter = asyncHandler(async (req, res, url) => {
@@ -30,22 +31,28 @@ export const instancesRouter = asyncHandler(async (req, res, url) => {
     if (!body.name?.trim()) {
       throw ApiError.validation('name e obrigatorio');
     }
-    const instanceName = body.instance_name?.trim() || body.name.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') + '-' + crypto.randomUUID().slice(0, 8);
+    const instanceName = waAkgSelected() ? waAkgSession() : body.instance_name?.trim() || body.name.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') + '-' + crypto.randomUUID().slice(0, 8);
     const id = `inst_${crypto.randomUUID().slice(0, 16)}`;
     const evolutionUrl = body.evolution_api_url || process.env.EVOLUTION_API_URL;
     const evolutionKey = body.evolution_api_key || process.env.EVOLUTION_API_KEY;
-    if (!evolutionUrl || !evolutionKey) {
-      return json(res, 502, { error: 'Evolution API não configurada' });
-    }
+    if (waAkgSelected()) {
+      const existing = await q1('SELECT id FROM whatsapp_instances WHERE instance_name = $1 AND active = 1', [instanceName]);
+      if (existing) return json(res, 200, { id: existing.id, instance_name: instanceName });
+      await provisionWaAkg();
+    } else {
+      if (!evolutionUrl || !evolutionKey) {
+        return json(res, 502, { error: 'Evolution API não configurada' });
+      }
 
-    const remote = await fetch(`${evolutionUrl.replace(/\/+$/, '')}/instance/create`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', apikey: evolutionKey },
-      body: JSON.stringify({ instanceName, integration: 'WHATSAPP-BAILEYS', qrcode: true }),
-    });
-    if (!remote.ok) {
-      const detail = await remote.text();
-      return json(res, 502, { error: `Evolution API ${remote.status}`, detail });
+      const remote = await fetch(`${evolutionUrl.replace(/\/+$/, '')}/instance/create`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: evolutionKey },
+        body: JSON.stringify({ instanceName, integration: 'WHATSAPP-BAILEYS', qrcode: true }),
+      });
+      if (!remote.ok) {
+        const detail = await remote.text();
+        return json(res, 502, { error: `Evolution API ${remote.status}`, detail });
+      }
     }
     await qe(`
       INSERT INTO whatsapp_instances (id, name, sender_name, instance_name, description, phone,
@@ -54,7 +61,7 @@ export const instancesRouter = asyncHandler(async (req, res, url) => {
     `, [
       id, body.name.trim(), body.sender_name?.trim() || body.name.trim(), instanceName,
       body.description || null, body.phone || null,
-      evolutionUrl, evolutionKey,
+      waAkgSelected() ? null : evolutionUrl, waAkgSelected() ? null : evolutionKey,
       body.is_default ? 1 : 0,
     ]);
     return json(res, 201, { id, instance_name: instanceName });
@@ -68,6 +75,12 @@ export const instancesRouter = asyncHandler(async (req, res, url) => {
   if (statusMatch && method === 'GET') {
     const inst = (await q1(`SELECT * FROM whatsapp_instances WHERE id = $1 AND active = 1`, [statusMatch[1]])) as any;
     if (!inst) throw ApiError.notFound('Instancia');
+    if (waAkgSelected()) {
+      const state = inst.instance_name === waAkgSession() ? await waAkgStatus() : 'close';
+      const status = state === 'open' ? 'connected' : state === 'connecting' ? 'connecting' : 'disconnected';
+      await qe('UPDATE whatsapp_instances SET status = $1, updated_at = now() WHERE id = $2', [status, inst.id]);
+      return json(res, 200, { instance: { id: inst.id, status }, state });
+    }
     const baseUrl = inst.evolution_api_url || process.env.EVOLUTION_API_URL;
     const apiKey = inst.evolution_api_key || process.env.EVOLUTION_API_KEY;
     if (!baseUrl || !apiKey) return json(res, 502, { error: 'Evolution API não configurada' });
@@ -121,11 +134,19 @@ export const instancesRouter = asyncHandler(async (req, res, url) => {
   // POST /instances/:id/qr — gera QR ou conecta com QR colado
   const qrMatch = path.match(/^\/instances\/([^\/]+)\/qr$/);
   if (qrMatch && method === 'POST') {
+    if (waAkgSelected() && user.role === 'atendente') throw ApiError.forbidden();
     const instId = qrMatch[1];
     const inst = (await q1(`SELECT * FROM whatsapp_instances WHERE id = $1 AND active = 1`, [instId])) as any;
     if (!inst) throw ApiError.notFound('Instancia');
 
-const baseUrl = inst.evolution_api_url || process.env.EVOLUTION_API_URL;
+    if (waAkgSelected()) {
+      if (inst.instance_name !== waAkgSession()) throw ApiError.notFound('Sessão WA-AKG');
+      const qr = await waAkgQr();
+      if (qr.status === 'connected') await registerWaAkgWebhook(instId);
+      return json(res, 200, qr);
+    }
+
+    const baseUrl = inst.evolution_api_url || process.env.EVOLUTION_API_URL;
     const apiKey = inst.evolution_api_key || process.env.EVOLUTION_API_KEY;
     if (!baseUrl || !apiKey) {
       return json(res, 502, { error: 'Evolution API nao configurada para esta instancia' });
@@ -178,11 +199,17 @@ const baseUrl = inst.evolution_api_url || process.env.EVOLUTION_API_URL;
   // POST /instances/:id/webhook
   const webhookMatch = path.match(/^\/instances\/([^\/]+)\/webhook$/);
   if (webhookMatch && method === 'POST') {
+    if (waAkgSelected() && user.role === 'atendente') throw ApiError.forbidden();
     const instId = webhookMatch[1];
     const inst = (await q1(`SELECT * FROM whatsapp_instances WHERE id = $1 AND active = 1`, [instId])) as any;
     if (!inst) throw ApiError.notFound('Instancia');
 
-const baseUrl = inst.evolution_api_url || process.env.EVOLUTION_API_URL;
+    if (waAkgSelected()) {
+      if (inst.instance_name !== waAkgSession()) throw ApiError.notFound('Sessão WA-AKG');
+      return json(res, 200, { ok: true, webhookUrl: await registerWaAkgWebhook(instId) });
+    }
+
+    const baseUrl = inst.evolution_api_url || process.env.EVOLUTION_API_URL;
     const apiKey = inst.evolution_api_key || process.env.EVOLUTION_API_KEY;
     if (!baseUrl || !apiKey) {
       return json(res, 502, { error: 'Evolution API nao configurada' });
@@ -204,3 +231,13 @@ const baseUrl = inst.evolution_api_url || process.env.EVOLUTION_API_URL;
 
   throw ApiError.notFound('Endpoint instances');
 });
+
+async function registerWaAkgWebhook(instanceId: string): Promise<string> {
+  const base = process.env.API_BASE_URL;
+  if (!base) throw new ApiError(503, 'integration_error', 'API_BASE_URL da Pesmetal não configurada');
+  const url = new URL('/webhook/wa-akg', base);
+  if (url.protocol !== 'https:') throw ApiError.validation('O webhook da Pesmetal exige HTTPS');
+  await waAkgWebhook(url.href);
+  await qe('UPDATE whatsapp_instances SET webhook_url = $1, updated_at = now() WHERE id = $2', [url.href, instanceId]);
+  return url.href;
+}
