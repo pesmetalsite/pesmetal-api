@@ -46,6 +46,26 @@ export const ConversationRepository = {
     if (instanceId) return (await q1(`SELECT * FROM whatsapp_conversations WHERE contact_id = $1 AND instance_id = $2 ORDER BY created_at DESC LIMIT 1`, [contactId, instanceId])) as ConversationRow | undefined;
     return (await q1(`SELECT * FROM whatsapp_conversations WHERE contact_id = $1 ORDER BY created_at DESC LIMIT 1`, [contactId])) as ConversationRow | undefined;
   },
+  /**
+   * Uma conversa por contato e por WhatsApp conectado. Se a instância foi
+   * recriada (novo id, mesmo número), adota a conversa existente em vez de
+   * abrir uma duplicata.
+   */
+  async findOrAdopt(contactId: string, instanceId?: string | null): Promise<ConversationRow | undefined> {
+    const found = await this.findByContactId(contactId, instanceId);
+    if (found || !instanceId) return found;
+    const adopted = (await q1(`
+      SELECT wc.* FROM whatsapp_conversations wc
+      LEFT JOIN whatsapp_instances wi ON wi.id = wc.instance_id
+      WHERE wc.contact_id = $1
+        AND (wi.instance_name = (SELECT instance_name FROM whatsapp_instances WHERE id = $2)
+             OR wc.instance_id IS NULL)
+      ORDER BY wc.last_message_at DESC NULLS LAST
+      LIMIT 1`, [contactId, instanceId])) as ConversationRow | undefined;
+    if (!adopted) return undefined;
+    await this.update(adopted.id, { instance_id: instanceId });
+    return { ...adopted, instance_id: instanceId };
+  },
   async findById(id: string): Promise<ConversationRow | undefined> {
     return (await q1(`SELECT * FROM whatsapp_conversations WHERE id = $1`, [id])) as ConversationRow | undefined;
   },

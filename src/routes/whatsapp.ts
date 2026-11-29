@@ -95,7 +95,7 @@ export const whatsappRouter = asyncHandler(async (req, res, url) => {
 
     const { createLead } = await import('../services/crm.js');
     const lead = await createLead({ name: body?.name?.trim() || contact.custom_name || contact.name || phone, phone, source: 'manual' });
-    let conversation = await ConversationRepository.findByContactId(contact.id, instance.id);
+    let conversation = await ConversationRepository.findOrAdopt(contact.id, instance.id);
     if (!conversation) {
       const id = await ConversationRepository.insert({ contact_id: contact.id, lead_id: lead.lead_id, instance_id: instance.id, status: 'active', automation_status: 'paused' });
       conversation = (await ConversationRepository.findById(id))!;
@@ -353,7 +353,7 @@ async function syncConversations(instanceName?: string) {
     const mediaUrl = message.imageMessage?.url || message.documentMessage?.url || message.videoMessage?.url || message.audioMessage?.url || null;
     const mime = message.imageMessage?.mimetype || message.documentMessage?.mimetype || message.videoMessage?.mimetype || message.audioMessage?.mimetype || null;
     const contactId = await findOrCreateContactId(phone, { name: item.pushName || phone });
-    let conversation = await ConversationRepository.findByContactId(contactId, channel?.id);
+    let conversation = await ConversationRepository.findOrAdopt(contactId, channel?.id);
     if (!conversation) {
       const id = await ConversationRepository.insert({ contact_id: contactId, instance_id: channel?.id, status: 'active', automation_status: 'idle' });
       conversation = (await ConversationRepository.findById(id))!;

@@ -195,7 +195,7 @@ async function handleEvolutionEvent(event: any) {
   const instanceId = await resolveInstanceId(instanceHint);
   const instanceName = await resolveInstanceName(instanceId || instanceHint);
 
-  let conv = await ConversationRepository.findByContactId(contactId, instanceId);
+  let conv = await ConversationRepository.findOrAdopt(contactId, instanceId);
 
   // Determina se é uma conversa NOVA (primeira mensagem)
   const isNewConversation = !conv;
