@@ -248,6 +248,7 @@ function generatePdfBuffer(quote: any, company: Record<string, string>): Promise
         doc.font('Helvetica').fontSize(9).fillColor('#6b7280').text('Nenhum item cadastrado.', 76, doc.y, { width: 450 });
         doc.y += 18;
       } else {
+        drawTableHeader();
         items.forEach((item: any, idx: number) => {
           const qty = Number(item.quantity ?? item.qty ?? 1);
           const unit = Number(item.unit_price ?? item.price ?? 0);
