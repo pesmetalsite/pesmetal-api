@@ -296,6 +296,7 @@ async function getSenderNameForConversation(convId: string): Promise<string | nu
 }
 
 function formatNumber(phone: string) {
+  if ((phone || '').endsWith('@lid')) return phone;
   const digits = (phone || '').replace(/\D/g, '');
   if (digits.length <= 11) return `55${digits}`;
   return digits;
@@ -340,7 +341,7 @@ async function syncConversations(instanceName?: string) {
       if (remoteJid) groupJids.add(remoteJid);
       return;
     }
-    const phone = (key.participantAlt || remoteJid.split('@')[0] || '').replace(/\D/g, '');
+    const phone = remoteJid.endsWith('@lid') ? remoteJid : (key.participantAlt || remoteJid.split('@')[0] || '').replace(/\D/g, '');
     if (!phone) { skipped += 1; return; }
     const externalId = String(key.id || item.id || '');
     if (externalId && await MessageRepository.findByExternalId(externalId)) { skipped += 1; return; }

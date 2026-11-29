@@ -25,13 +25,15 @@ export async function sendWaAkgText(number: string, text: string, sessionName?: 
   const apiKey = process.env.WA_AKG_API_KEY;
   if (!base || !apiKey) throw new ApiError(503, 'integration_error', 'WA-AKG não configurado');
   const session = resolveSession(sessionName);
-  const digits = number.replace(/\D/g, '');
+  const raw = String(number || '').trim();
+  const isLid = lidJid.test(raw);
+  const digits = raw.replace(/\D/g, '');
   const body = text.trim();
-  if (!/^\d{10,15}$/.test(digits) || !body || body.length > 3000) {
+  if ((!isLid && !/^\d{10,15}$/.test(digits)) || !body || body.length > 3000) {
     throw ApiError.validation('Número ou texto inválido para envio pelo WhatsApp');
   }
 
-  const jid = digits + '@s.whatsapp.net';
+  const jid = isLid ? raw : digits + '@s.whatsapp.net';
   const timestamp = String(Date.now());
   const signature = createHmac('sha256', apiKey).update([timestamp, session, jid, body].join('\n')).digest('hex');
   const path = '/api/messages/' + encodeURIComponent(session) + '/' + encodeURIComponent(jid) + '/send';
@@ -175,7 +177,8 @@ export async function waAkgWebhook(url: string, sessionName?: string) {
   }
 }
 
-const privateJid = /^\d{10,15}@s\.whatsapp\.net$/;
+const privateJid = /^\d{10,15}@(s\.whatsapp\.net|lid)$/;
+const lidJid = /^\d{10,15}@lid$/;
 
 export async function waAkgChats(sessionName?: string) {
   const { data } = await gateway('/api/chat/' + encodeURIComponent(resolveSession(sessionName)));
@@ -208,7 +211,8 @@ export async function waAkgHistory(jid: string | undefined, limit: number, sessi
 }
 
 export async function waAkgMedia(input: { number: string; media: string; mediaType: string; fileName?: string; caption?: string; session?: string }) {
-  const jid = input.number.replace(/\D/g, '') + '@s.whatsapp.net';
+  const raw = String(input.number || '').trim();
+  const jid = lidJid.test(raw) ? raw : raw.replace(/\D/g, '') + '@s.whatsapp.net';
   if (!privateJid.test(jid)) throw ApiError.validation('Telefone inválido');
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(input.media)) throw ApiError.validation('Arquivo WA-AKG deve estar em base64');
   const bytes = Buffer.from(input.media, 'base64');

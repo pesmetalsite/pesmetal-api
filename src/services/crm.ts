@@ -25,7 +25,8 @@ export interface CreateLeadInput {
 }
 
 export async function findOrCreateContactId(phone: string, data?: Partial<{ name: string; email: string; company: string }>): Promise<string> {
-  let contact = await ContactRepository.findByPhone(phone);
+  const normalized = phone.endsWith('@lid') ? phone : phone.replace(/\D/g, '');
+  let contact = await ContactRepository.findByPhone(normalized);
   if (contact) {
     if (data && Object.values(data).some(Boolean)) {
       await ContactRepository.update(contact.id, {
@@ -36,7 +37,7 @@ export async function findOrCreateContactId(phone: string, data?: Partial<{ name
     }
     return contact.id;
   }
-  return ContactRepository.insert({ phone: phone.replace(/\D/g, ''), ...data });
+  return ContactRepository.insert({ phone: normalized, ...data });
 }
 
 export async function recordEvent(input: { lead_id?: string | null; user_id?: string | null; type: string; payload?: any; description?: string }) {

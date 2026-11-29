@@ -46,7 +46,9 @@ function fmtDate(d: string | null | undefined, fallback = '—'): string {
  * Retorna string normalizada ou null se inválido.
  */
 function normalizeBrPhone(raw: string | null | undefined): string | null {
-  const digits = String(raw || '').replace(/\D/g, '');
+  const value = String(raw || '').trim();
+  if (/^\d{10,15}@lid$/.test(value)) return value;
+  const digits = value.replace(/\D/g, '');
   if (!digits) return null;
   if (digits.length === 10 || digits.length === 11) return `55${digits}`;
   if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55')) return digits;

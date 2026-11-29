@@ -75,6 +75,7 @@ export function hasStepModel(automation: any): boolean {
 
 // === Helpers ===
 function formatNumber(phone: string): string {
+  if ((phone || '').endsWith('@lid')) return phone;
   const digits = (phone || '').replace(/\D/g, '');
   if (!digits) return phone;
   if (digits.length <= 11) return `55${digits}`;

@@ -174,7 +174,7 @@ async function handleEvolutionEvent(event: any) {
   }
 
   const messageId = key?.id || '';
-  const phone = remoteJid.split('@')[0].replace(/\D/g, '');
+  const phone = remoteJid.endsWith('@lid') ? remoteJid : remoteJid.split('@')[0].replace(/\D/g, '');
   const pushName = data?.pushName || '';
 
   if (!phone) return;
