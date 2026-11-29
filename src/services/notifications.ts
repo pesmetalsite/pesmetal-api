@@ -3,7 +3,7 @@
  * Criação com dedupe (evita notificação idêntica para o mesmo lead/evento
  * no último minuto) e leitura/marcação de leitura por usuário.
  */
-import { q, q1, qe } from '../lib/db.js';
+import { q, q1, qe, driver, portableNowMinusMinutes } from '../lib/db.js';
 import { LeadEventRepository } from '../repositories/miscRepos.js';
 import { publish } from './realtime.js';
 
@@ -40,27 +40,33 @@ export async function createNotification(input: CreateNotificationInput): Promis
   const dataStr = Object.keys(data).length ? JSON.stringify(data) : null;
 
   if (input.leadId && !input.skipDedupe) {
+    // Postgres: data::jsonb->>'lead_id' = $3  →  SQLite: data LIKE '%"lead_id":"<id>"%'
+    // Em dev SQLite a busca é heurística (suficiente para smoke tests).
+    const dataMatch = driver === 'pg'
+      ? `data IS NOT NULL AND data::jsonb->>'lead_id' = ?`
+      : `data IS NOT NULL AND data LIKE ?`;
+    const dataParam = driver === 'pg' ? input.leadId : `%"lead_id":"${input.leadId}"%`;
     const dup = await q1(`
       SELECT id FROM notifications
-      WHERE type = $1 AND title = $2 AND read = 0
-        AND data IS NOT NULL AND data::jsonb->>'lead_id' = $3
-        AND created_at > now() - interval '1 minute'
+      WHERE type = ? AND title = ? AND read = 0
+        AND ${dataMatch}
+        AND created_at > ${portableNowMinusMinutes(1)}
       LIMIT 1
-    `, [type, input.title, input.leadId]);
+    `, [type, input.title, dataParam]);
     if (dup) return dup.id;
   }
 
   const id = `notif_${crypto.randomUUID().slice(0, 16)}`;
   await qe(`INSERT INTO notifications (id, user_id, type, title, body, data, read)
-              VALUES ($1, $2, $3, $4, $5, $6, 0)`,
+              VALUES (?, ?, ?, ?, ?, ?, 0)`,
     [id, input.userId ?? null, type, input.title ?? '', input.body ?? null, dataStr]);
   publish('notifications', 'created', { id, userId: input.userId });
 
   if (input.leadId && input.eventType) {
     const already = await q1(`
       SELECT id FROM lead_events
-      WHERE lead_id = $1 AND type = $2
-        AND created_at > now() - interval '1 minute'
+      WHERE lead_id = ? AND type = ?
+        AND created_at > ${portableNowMinusMinutes(1)}
       LIMIT 1
     `, [input.leadId, input.eventType]);
     if (!already) {
@@ -75,44 +81,32 @@ export async function createNotification(input: CreateNotificationInput): Promis
   return id;
 }
 
-/** Lista notificações do usuário (não lidas primeiro). Globais só para admin/gestor. */
+/** Lista as notificações com o estado de leitura do usuário atual. */
 export async function listNotifications(userId: string, opts: { all?: boolean; limit?: number; includeGlobal?: boolean } = {}): Promise<NotificationRow[]> {
-  const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
-  const scope = opts.includeGlobal ? `user_id = $1 OR user_id IS NULL` : `user_id = $1`;
-  if (opts.all) {
-    return (await q(`
-      SELECT * FROM notifications
-      WHERE ${scope}
-      ORDER BY read ASC, created_at DESC
-      LIMIT $2
-    `, [userId, limit])) as NotificationRow[];
-  }
-  return (await q(`
-    SELECT * FROM notifications
-    WHERE (${scope}) AND read = 0
-    ORDER BY created_at DESC
-    LIMIT $2
-  `, [userId, limit])) as NotificationRow[];
+  const limit = Math.min(Math.max(opts.limit || 50, 1), 200);
+  const scope = opts.includeGlobal ? '(n.user_id = $1 OR n.user_id IS NULL)' : 'n.user_id = $1';
+  const unread = 'n.read = 0 AND r.notification_id IS NULL';
+  const rows = await q(`
+    SELECT n.*, CASE WHEN ${unread} THEN 0 ELSE 1 END AS viewer_read
+    FROM notifications n
+    LEFT JOIN notification_reads r ON r.notification_id = n.id AND r.user_id = $1
+    WHERE ${scope} ${opts.all ? '' : 'AND ' + unread}
+    ORDER BY viewer_read ASC, n.created_at DESC LIMIT $2`
+  , [userId, limit]);
+  return rows.map(({ viewer_read, ...row }) => ({ ...row, read: viewer_read })) as NotificationRow[];
 }
 
-/** Marca uma notificação como lida (apenas do usuário ou global). */
-export async function markNotificationRead(id: string, userId: string): Promise<boolean> {
-  const res = await qe(`
-    UPDATE notifications SET read = 1
-    WHERE id = $1 AND (user_id = $2 OR user_id IS NULL)
-  `, [id, userId]);
-  return (res.rowCount ?? 0) > 0;
+export async function markNotificationRead(id: string, userId: string, includeGlobal: boolean): Promise<boolean> {
+  const scope = includeGlobal ? '(user_id = $1 OR user_id IS NULL)' : 'user_id = $1';
+  const row = await q1(`SELECT id FROM notifications WHERE ${scope} AND id = $2`, [userId, id]);
+  if (!row) return false;
+  await qe(`INSERT INTO notification_reads (user_id, notification_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [userId, id]);
+  return true;
 }
 
-/** Marca todas do usuário como lidas (admin: todas). */
-export async function markAllNotificationsRead(userId: string, isAdmin: boolean): Promise<number> {
-  if (isAdmin) {
-    const res = await qe(`UPDATE notifications SET read = 1 WHERE read = 0`);
-    return res.rowCount ?? 0;
-  }
-  const res = await qe(`
-    UPDATE notifications SET read = 1
-    WHERE read = 0 AND (user_id = $1 OR user_id IS NULL)
-  `, [userId]);
-  return res.rowCount ?? 0;
+export async function markAllNotificationsRead(userId: string, includeGlobal: boolean): Promise<number> {
+  const scope = includeGlobal ? '(user_id = $1 OR user_id IS NULL)' : 'user_id = $1';
+  const result = await qe(`INSERT INTO notification_reads (user_id, notification_id)
+    SELECT $1, id FROM notifications WHERE ${scope} AND read = 0 ON CONFLICT DO NOTHING`, [userId]);
+  return result.rowCount;
 }

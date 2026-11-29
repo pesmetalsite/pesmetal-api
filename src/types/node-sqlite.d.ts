@@ -12,6 +12,7 @@ declare module 'node:sqlite' {
   }
 
   export class DatabaseSync {
+    function(name: string, callback: (...args: any[]) => any): void;
     constructor(path: string);
     exec(sql: string): void;
     prepare(sql: string): StatementSync;

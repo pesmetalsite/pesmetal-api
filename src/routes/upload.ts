@@ -14,6 +14,14 @@ import fs from 'node:fs';
 const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || path.join(process.cwd(), 'data', 'uploads'));
 const MAX_BYTES = parseInt(process.env.UPLOAD_MAX_MB || '15') * 1024 * 1024;
 
+/** Retorna URL absoluta do arquivo, baseada no host da request. */
+function buildPublicUrl(req: any, urlPath: string): string {
+  const host = req.headers['x-forwarded-host'] || req.headers.host || '';
+  const proto = (req.headers['x-forwarded-proto'] as string) || 'https';
+  if (!host) return urlPath;
+  return `${proto}://${host}${urlPath}`;
+}
+
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 // Magic numbers (primeiros bytes) por tipo comum. Validação básica de integridade.
@@ -132,6 +140,16 @@ function readRawBody(req: any, maxBytes: number): Promise<Buffer> {
     const chunks: Buffer[] = [];
     let total = 0;
     let aborted = false;
+    let settled = false;
+
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('error', onError);
+      fn();
+    };
 
     const onData = (c: Buffer) => {
       if (aborted) return;
@@ -140,47 +158,60 @@ function readRawBody(req: any, maxBytes: number): Promise<Buffer> {
         aborted = true;
         const err: any = new Error(`Arquivo muito grande (max ${maxBytes / 1024 / 1024}MB)`);
         err.statusCode = 413;
-        req.removeListener('data', onData);
-        req.removeListener('end', onEnd);
-        req.removeListener('error', onError);
-        return reject(err);
+        settle(() => reject(err));
+        return;
       }
       chunks.push(c);
     };
     const onEnd = () => {
       if (aborted) return;
-      resolve(Buffer.concat(chunks));
+      settle(() => resolve(Buffer.concat(chunks)));
     };
     const onError = (err: Error) => {
       if (aborted) return;
       aborted = true;
-      reject(err);
+      settle(() => reject(err));
     };
 
     req.on('data', onData);
     req.on('end', onEnd);
     req.on('error', onError);
 
-    // Se o body já chegou antes dos listeners (keep-alive, requests pequenas),
-    // 'end' já disparou. Forçamos a resolução imediata nesse caso.
-    if (req.readableEnded || req.complete) {
-      // Remove listeners registrados para evitar double-resolve.
-      req.removeListener('data', onData);
-      req.removeListener('end', onEnd);
-      req.removeListener('error', onError);
-      try {
-        resolve(Buffer.concat(chunks));
-      } catch (e) {
-        reject(e as Error);
+    // Edge case: Node >=18 pode emitir 'end' antes do listener se body for vazio.
+    // Mas se req.readableEnded E há dados pendentes (req.readable), lemos sincronamente.
+    if (req.readableEnded && chunks.length === 0) {
+      // Tenta consumir dados que possam ter ficado no buffer interno
+      let remaining: Buffer | null = null;
+      while ((remaining = req.read()) !== null) {
+        if (aborted) return;
+        const chunk = Buffer.isBuffer(remaining) ? remaining : Buffer.from(remaining);
+        total += chunk.length;
+        if (total > maxBytes) {
+          aborted = true;
+          const err: any = new Error(`Arquivo muito grande (max ${maxBytes / 1024 / 1024}MB)`);
+          err.statusCode = 413;
+          return settle(() => reject(err));
+        }
+        chunks.push(chunk);
       }
+      settle(() => resolve(Buffer.concat(chunks)));
     }
   });
 }
 
+/** Mime types permitidos para mídia em geral (não apenas PDF/documento). */
+const ALLOWED_MEDIA_MIMES = new Set([
+  'image/png', 'image/jpeg', 'image/gif', 'image/webp',
+  'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/wav', 'audio/x-wav', 'audio/webm',
+  'video/mp4', 'video/webm', 'video/quicktime',
+  'application/pdf',
+  'application/octet-stream', // alguns browsers mandam esse para áudio/vídeo
+]);
+
 export async function uploadRouter(req: any, res: any, url: URL) {
   const path_ = url.pathname;
 
-  // POST /upload/file
+  // POST /upload/file — upload de mídia para lead (lead_id obrigatório)
   if (path_ === '/upload/file' && req.method === 'POST') {
     try {
       const user = await authenticate(req);
@@ -192,7 +223,6 @@ export async function uploadRouter(req: any, res: any, url: URL) {
       }
       const boundaryMatch = ctype.match(/boundary=(.+)$/);
       if (!boundaryMatch) return json(res, 400, { error: 'boundary ausente' });
-      // A boundary pode vir com aspas envolvendo o token — strip se vier entre aspas.
       const boundaryRaw = boundaryMatch[1].replace(/^"|"$/g, '').trim();
       const boundary = `--${boundaryRaw}`;
 
@@ -209,7 +239,6 @@ export async function uploadRouter(req: any, res: any, url: URL) {
         return json(res, 400, { error: 'lead_id obrigatório' });
       }
 
-      // Verifica se o lead existe — evita FK error genérico e devolve 404 claro.
       const lead = await q1(`SELECT id FROM leads WHERE id = $1`, [leadId]);
       if (!lead) {
         return json(res, 404, { error: 'lead_id não encontrado' });
@@ -217,34 +246,27 @@ export async function uploadRouter(req: any, res: any, url: URL) {
 
       const originalName = filePart.filename || 'file';
       const safeName = sanitizeFilename(originalName);
-      // Prefixo timestamp + id único para evitar colisões.
       const storedName = `${Date.now()}_${nanoid(8)}_${safeName}`;
       const fullPath = path.join(UPLOAD_DIR, storedName);
       fs.writeFileSync(fullPath, filePart.data);
 
-      // Sanidade: o arquivo escrito deve estar dentro de UPLOAD_DIR (defesa contra path traversal).
       const resolved = path.resolve(fullPath);
       if (!resolved.startsWith(UPLOAD_DIR + path.sep) && resolved !== UPLOAD_DIR) {
         fs.unlinkSync(fullPath);
         return json(res, 400, { error: 'filename inválido' });
       }
 
-      // Valida magic number vs. Content-Type declarado.
       const detectedMime = detectMime(filePart.data, filePart.mime);
+      if (detectedMime && !ALLOWED_MEDIA_MIMES.has(detectedMime)) {
+        fs.unlinkSync(fullPath);
+        return json(res, 400, { error: `Tipo de arquivo não permitido: ${detectedMime}` });
+      }
 
       const id = nanoid();
       await qe(
         `INSERT INTO lead_files (id, lead_id, filename, mime, size, path, uploaded_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [
-          id,
-          leadId,
-          originalName,
-          detectedMime,
-          filePart.data.length,
-          resolved,
-          user.id
-        ]
+        [id, leadId, originalName, detectedMime, filePart.data.length, resolved, user.id]
       );
 
       try {
@@ -254,18 +276,17 @@ export async function uploadRouter(req: any, res: any, url: URL) {
           [nanoid(), leadId, user.id, `Arquivo recebido: ${originalName}`]
         );
       } catch (evtErr) {
-        // Loga mas não falha o upload — o arquivo já foi persistido.
         console.error('[upload] falha ao registrar evento:', evtErr);
       }
 
-      // URL pública — assume servidor rodando atrás de host; cliente pode reconstruir.
       const urlPath = `/uploads/${storedName}`;
+      const publicUrl = buildPublicUrl(req, urlPath);
       return json(res, 200, {
         id,
         filename: originalName,
         mime: detectedMime,
         size: filePart.data.length,
-        url: urlPath,
+        url: publicUrl,
         path: urlPath,
       });
     } catch (err: any) {
@@ -274,6 +295,95 @@ export async function uploadRouter(req: any, res: any, url: URL) {
       console.error('[upload] erro:', err);
       return json(res, status, { error: message });
     }
+  }
+
+  // POST /upload/media — upload genérico de mídia (sem lead_id) para automações/composer
+  if (path_ === '/upload/media' && req.method === 'POST') {
+    try {
+      const user = await authenticate(req);
+      if (!user) return json(res, 401, { error: 'Não autenticado' });
+
+      const ctype = req.headers['content-type'] || '';
+      if (!ctype.startsWith('multipart/form-data')) {
+        return json(res, 400, { error: 'multipart/form-data esperado' });
+      }
+      const boundaryMatch = ctype.match(/boundary=(.+)$/);
+      if (!boundaryMatch) return json(res, 400, { error: 'boundary ausente' });
+      const boundaryRaw = boundaryMatch[1].replace(/^"|"$/g, '').trim();
+      // RFC 2046: o boundary no body é sempre precedido por `--`.
+      // O Content-Type pode vir com ou sem esse prefixo dependendo do cliente.
+      // Strip qualquer quantidade de hífens iniciais e re-adiciona exatamente 2.
+      const cleaned = boundaryRaw.replace(/^-+/, '');
+      const boundary = `--${cleaned}`;
+
+      const raw = await readRawBody(req, MAX_BYTES);
+      const parts = parseMultipart(raw, boundary);
+      const filePart = parts.find(p => p.name === 'file');
+      if (!filePart || !filePart.data || filePart.data.length === 0) {
+        return json(res, 400, { error: 'Arquivo ausente' });
+      }
+
+      const originalName = filePart.filename || 'file';
+      const safeName = sanitizeFilename(originalName);
+      const storedName = `${Date.now()}_${nanoid(8)}_${safeName}`;
+      const fullPath = path.join(UPLOAD_DIR, storedName);
+      fs.writeFileSync(fullPath, filePart.data);
+
+      const resolved = path.resolve(fullPath);
+      if (!resolved.startsWith(UPLOAD_DIR + path.sep) && resolved !== UPLOAD_DIR) {
+        fs.unlinkSync(fullPath);
+        return json(res, 400, { error: 'filename inválido' });
+      }
+
+      const detectedMime = detectMime(filePart.data, filePart.mime);
+      if (!detectedMime) {
+        fs.unlinkSync(fullPath);
+        return json(res, 400, { error: 'Tipo de arquivo não detectado' });
+      }
+      if (!ALLOWED_MEDIA_MIMES.has(detectedMime)) {
+        fs.unlinkSync(fullPath);
+        return json(res, 400, { error: `Tipo de arquivo não permitido: ${detectedMime}` });
+      }
+
+      const urlPath = `/uploads/${storedName}`;
+      const publicUrl = buildPublicUrl(req, urlPath);
+      return json(res, 200, {
+        filename: originalName,
+        mime: detectedMime,
+        size: filePart.data.length,
+        url: publicUrl,
+        path: urlPath,
+      });
+    } catch (err: any) {
+      const status = err?.statusCode && typeof err.statusCode === 'number' ? err.statusCode : 500;
+      const message = err?.message || 'Erro interno no upload';
+      console.error('[upload/media] erro:', err);
+      return json(res, status, { error: message });
+    }
+  }
+
+  // GET /uploads/:filename — serve arquivos estáticos
+  const serveMatch = path_.match(/^\/uploads\/([a-zA-Z0-9_\-.%]+)$/);
+  if (serveMatch && req.method === 'GET') {
+    const filename = decodeURIComponent(serveMatch[1]);
+    // Whitelist rigorosa — só permite filename sanitizado
+    if (!/^[0-9_]+[a-zA-Z0-9_\-.]+$/.test(filename)) {
+      return json(res, 400, { error: 'filename inválido' });
+    }
+    const fullPath = path.resolve(path.join(UPLOAD_DIR, filename));
+    if (!fullPath.startsWith(UPLOAD_DIR + path.sep)) {
+      return json(res, 403, { error: 'acesso negado' });
+    }
+    if (!fs.existsSync(fullPath)) {
+      return json(res, 404, { error: 'arquivo não encontrado' });
+    }
+    const data = fs.readFileSync(fullPath);
+    // Detecta MIME
+    const detected = detectMime(data);
+    res.setHeader('Content-Type', detected || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.writeHead(200);
+    return res.end(data);
   }
 
   json(res, 404, { error: 'Rota não encontrada' });

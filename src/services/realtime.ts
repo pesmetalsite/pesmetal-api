@@ -38,9 +38,10 @@ export function openStream(res: ServerResponse): () => void {
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.write('retry: 5000\n\n');
+  for (const event of recentEvents) res.write(`data: ${JSON.stringify(event)}\n\n`);
 
   const send = (payload: string) => {
-    if (res.writable) res.write(`data: ${payload}\n\n`);
+    if (res.writable && !res.write(`data: ${payload}\n\n`)) cleanup();
   };
   const onEvent = (payload: string) => send(payload);
   bus.on('event', onEvent);

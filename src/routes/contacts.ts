@@ -24,33 +24,13 @@ export const contactsRouter = asyncHandler(async (req, res, url) => {
   // GET /contacts — listagem + busca
   if (path === '/contacts' && method === 'GET') {
     const q = getQuery(url);
-    const contacts = await ContactRepository.list({ search: q.search, limit: q.limit ? parseInt(q.limit, 10) : 100 });
+    const contacts = await ContactRepository.list({ search: q.search, customersOnly: q.customers === '1', limit: q.limit ? parseInt(q.limit, 10) : 100 });
     return json(res, 200, { contacts });
   }
 
   // POST /contacts — cria cliente
   if (path === '/contacts' && method === 'POST') {
-    const name = String(body?.name || '').trim();
-    const phone = normalizePhone(body?.phone || '');
-    if (!name) throw ApiError.validation('Nome do cliente é obrigatório');
-    if (!phone || phone.length < 8) throw ApiError.validation('Telefone do cliente é obrigatório');
-    const existing = await ContactRepository.findByPhone(phone);
-    if (existing) {
-      return json(res, 200, { id: existing.id, existing: true, contact: existing });
-    }
-    const id = await ContactRepository.insert({
-      phone,
-      name,
-      email: body?.email ? String(body.email).trim() : null,
-      company: body?.company ? String(body.company).trim() : null,
-      document: body?.document ? String(body.document).trim() : null,
-      address_line: body?.address_line ? String(body.address_line).trim() : null,
-      address_city: body?.address_city ? String(body.address_city).trim() : null,
-      address_state: body?.address_state ? String(body.address_state).trim() : null,
-      address_zip: body?.address_zip ? String(body.address_zip).trim() : null,
-      address_neighborhood: body?.address_neighborhood ? String(body.address_neighborhood).trim() : null,
-      state_registration: body?.state_registration ? String(body.state_registration).trim() : null,
-    });
+    const id = await ContactRepository.saveCustomer(body, true);
     logger.info('contact created', { id, user_id: user.id });
     publish('contacts', 'created', { id });
     return json(res, 201, { id, existing: false });

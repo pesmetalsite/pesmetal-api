@@ -1,13 +1,14 @@
 /**
- * Automation Engine — FSM com dispatch table + modo numérico simples.
+ * Automation Engine — FSM com dispatch table + modo numérico simples + steps multimídia.
  *
- * Modo numérico (novo, prioritário):
- *   A automação tem as colunas `initial_message`, `options` (JSON array) e
- *   `invalid_message`. O usuário digita o número (1..N) ou o label da opção.
- *   Cada opção: { id, label, message, stage_id, transfer_human }.
+ * Modo numérico (prioritário simples):
+ *   Colunas `initial_message`, `options` (JSON array) e `invalid_message`.
+ *
+ * Modo steps multimídia (novo, multimídia + fluxos ramificados):
+ *   Colunas `steps` (JSON) e `step_options` (JSON). Suporta message/image/audio/video/document.
  *
  * Modo grafo (legado, compatível):
- *   FSM com nodes tipados. Estado persistido em whatsapp_conversations.
+ *   FSM com nodes tipados.
  */
 import { AutomationRepository } from '../repositories/automationRepo.js';
 import { ConversationRepository, MessageRepository } from '../repositories/conversationRepo.js';
@@ -18,6 +19,7 @@ import { LeadEventRepository } from '../repositories/miscRepos.js';
 import { Evolution } from './evolution.js';
 import { createNotification } from './notifications.js';
 import { logger } from '../lib/logger.js';
+import { hasStepModel, startStepAutomation, processIncomingStep } from './automationSteps.js';
 
 // === Tipos do modo grafo (legado) ===
 type NodeConfig = Record<string, any>;
@@ -258,7 +260,7 @@ async function persistInstance(conversationId: string, instanceName?: string): P
 
 async function sendOutboundText(conv: any, text: string, instanceName?: string) {
   const contact = await ContactRepository.findById(conv.contact_id);
-  if (!contact) return;
+  if (!contact) return false;
   const number = formatNumber(contact.phone);
   const msgId = await MessageRepository.insert({
     conversation_id: conv.id,
@@ -268,12 +270,14 @@ async function sendOutboundText(conv: any, text: string, instanceName?: string) 
     status: 'pending',
   });
   try {
-    await Evolution.sendText({ number, text, instanceName });
-    await MessageRepository.updateStatus(msgId, 'sent');
+    const result = await Evolution.sendText({ number, text, instanceName });
+    await MessageRepository.updateStatus(msgId, 'sent', result?.key?.id);
     await ConversationRepository.update(conv.id, { last_message_at: new Date().toISOString() });
+    return true;
   } catch (err: any) {
     await MessageRepository.updateStatus(msgId, 'failed');
     logger.error('evolution send failed', { conversation_id: conv.id, instanceName, error: String(err?.message || err) });
+    return false;
   }
 }
 
@@ -293,7 +297,10 @@ async function startNumeric(conversationId: string, automation: any, instanceNam
   const header = first || (options.length ? 'Escolha uma opção:' : undefined);
   const menuText = options.length ? buildMenuText(options, header) : (first || undefined);
   if (menuText && conv) {
-    await sendOutboundText(conv, menuText, instanceName);
+    if (!await sendOutboundText(conv, menuText, instanceName)) {
+      await ConversationRepository.update(conversationId, { automation_id: null, current_node: null, automation_status: 'idle' });
+      return;
+    }
   }
   await ConversationRepository.update(conversationId, {
     current_node: options.length ? 'menu' : 'end',
@@ -334,32 +341,30 @@ async function handleNumericInput(conv: any, automation: any, message: string, i
   // Opção com transferência humana
   if (option.transfer_human) {
     const reply = option.message || 'Vou transferir você para um atendente humano.';
-    if (number) await sendOutboundText(conv, reply, instanceName);
+    if (!number || !await sendOutboundText(conv, reply, instanceName)) return;
     const targetStage = option.stage_id || 'stage_atend';
     await ConversationRepository.update(conv.id, { status: 'human', automation_status: 'transferred', current_node: null });
 
     if (leadId) {
       const lead = await LeadRepository.findById(leadId);
       if (lead) {
-        if (targetStage && lead.stage_id !== targetStage) {
-          const stage = await StageRepository.findById(targetStage);
-          if (stage) {
-            await LeadRepository.updateFields(leadId, { stage_id: targetStage });
+        const stage = await StageRepository.findById(targetStage);
+        await LeadRepository.updateFields(leadId, { interest: label, ...(stage ? { stage_id: stage.id } : {}) });
+        if (stage && lead.stage_id !== stage.id) {
             await LeadEventRepository.insert({
               lead_id: leadId, type: 'stage_changed',
               payload: { from: lead.stage_id, to: targetStage },
               description: `Movido para ${stage.name}`,
             });
-          }
         }
         await createNotification({
           type: 'human_takeover',
           title: 'Atendimento humano',
-          body: `${lead.name} solicitou atendimento humano`,
+          body: `${lead.name} solicitou: ${label}`,
           data: { lead_id: leadId, automation_id: conv.automation_id, option_id: option.id ?? null, label },
           leadId,
           eventType: 'human_takeover',
-          eventDescription: 'Cliente solicitou atendente humano',
+          eventDescription: `Triagem encaminhada: ${label}`,
         });
       }
     }
@@ -368,7 +373,7 @@ async function handleNumericInput(conv: any, automation: any, message: string, i
 
   // Opção comum: define interesse, move etapa e cria notificação
   const reply = option.message || (label ? `Você escolheu ${label}.` : 'Opção registrada.');
-  if (number) await sendOutboundText(conv, reply, instanceName);
+  if (!number || !await sendOutboundText(conv, reply, instanceName)) return;
 
   if (leadId) {
     const lead = await LeadRepository.findById(leadId);
@@ -429,6 +434,11 @@ export async function startAutomation(conversationId: string, automationId?: str
     return false;
   }
 
+  // Modelo steps multimídia (prioritário se existir)
+  if (hasStepModel(automation)) {
+    return startStepAutomation(conversationId, automation.id, instanceName);
+  }
+
   if (hasNumericMode(automation)) {
     await ConversationRepository.update(conversationId, {
       automation_id: automation.id,
@@ -480,6 +490,12 @@ export async function processIncomingMessage(conversationId: string, message: st
     return;
   }
 
+  // Modelo steps multimídia (prioritário se existir)
+  if (hasStepModel(automation)) {
+    await processIncomingStep(conversationId, message, instanceName);
+    return;
+  }
+
   if (hasNumericMode(automation)) {
     await handleNumericInput(conv, automation, message, instanceName ?? getStoredInstance(conv));
     return;
@@ -494,7 +510,13 @@ export async function processIncomingMessage(conversationId: string, message: st
   await runNode({ conversationId, automationId: automation.id, graph }, conv.current_node, message);
 }
 
-async function runNode(ctx: HandlerContext, nodeId: string, input?: string): Promise<void> {
+async function runNode(ctx: HandlerContext, nodeId: string, input?: string, visited = new Set<string>()): Promise<void> {
+  if (visited.has(nodeId) || visited.size >= 50) {
+    await ConversationRepository.update(ctx.conversationId, { automation_status: 'paused' });
+    logger.warn('automation cycle stopped', { automation_id: ctx.automationId, nodeId });
+    return;
+  }
+  visited.add(nodeId);
   const node = ctx.graph.nodes.find(n => n.id === nodeId);
   if (!node) {
     logger.warn('node not found', { nodeId, automation_id: ctx.automationId });
@@ -518,7 +540,7 @@ async function runNode(ctx: HandlerContext, nodeId: string, input?: string): Pro
       await ConversationRepository.update(ctx.conversationId, { automation_status: 'completed', current_node: null });
       return;
     }
-    await runNode(ctx, next);
+    await runNode(ctx, next, undefined, visited);
   } catch (err: any) {
     logger.error('automation node failed', { nodeId, type: node.type, error: String(err?.message || err) });
     await ConversationRepository.update(ctx.conversationId, { automation_status: 'paused', current_node: null });
@@ -526,7 +548,7 @@ async function runNode(ctx: HandlerContext, nodeId: string, input?: string): Pro
 }
 
 export async function pauseAutomation(conversationId: string) {
-  await ConversationRepository.update(conversationId, { automation_status: 'paused', status: 'human', current_node: null });
+  await ConversationRepository.update(conversationId, { automation_status: 'paused', status: 'human' });
 }
 
 export async function resumeAutomation(conversationId: string) {

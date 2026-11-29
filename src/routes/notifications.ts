@@ -27,13 +27,13 @@ export const notificationsRouter = asyncHandler(async (req, res, url) => {
   }
 
   if (path === '/notifications/read-all' && method === 'POST') {
-    const updated = await markAllNotificationsRead(user.id, user.role === 'admin');
+    const updated = await markAllNotificationsRead(user.id, user.role === 'admin' || user.role === 'gestor');
     return json(res, 200, { ok: true, updated });
   }
 
   const idMatch = path.match(/^\/notifications\/([^\/]+)\/read$/);
   if (idMatch && method === 'POST') {
-    const ok = await markNotificationRead(idMatch[1], user.id);
+    const ok = await markNotificationRead(idMatch[1], user.id, user.role !== 'atendente');
     if (!ok) throw ApiError.notFound('Notificação');
     return json(res, 200, { ok: true });
   }

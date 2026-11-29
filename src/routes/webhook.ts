@@ -1,19 +1,57 @@
 /**
  * Webhook da Evolution API — refatorado com idempotência + anti-loop.
  */
-import { json, readBody } from '../lib/http.js';
+import { json, readBody, readRawBody } from '../lib/http.js';
 import { q1, qe } from '../lib/db.js';
 import { findOrCreateContactId, createLead, recordEvent } from '../services/crm.js';
 import { ConversationRepository, MessageRepository } from '../repositories/conversationRepo.js';
 import { startAutomation, processIncomingMessage } from '../services/automation.js';
 import { createNotification } from '../services/notifications.js';
+import { readWaAkgEvent, waAkgSelected } from '../services/waAkg.js';
+import { publish } from '../services/realtime.js';
 import { logger } from '../lib/logger.js';
+import { checkRateLimit } from '../lib/rateLimit.js';
+import crypto from 'node:crypto';
+
+/**
+ * Verifica a chave `apikey` enviada pela Evolution API em cada webhook.
+ *
+ * A Evolution API v2 NÃO assina o body com HMAC — em vez disso, envia
+ * a `apikey` da instância em cada requisição de webhook. Comparamos em
+ * tempo constante contra `EVOLUTION_API_KEY` (ou fallback `AUTHENTICATION_API_KEY`).
+ *
+ * Sem `EVOLUTION_API_KEY` configurado, o webhook é rejeitado em
+ * qualquer ambiente (fail closed).
+ *
+ * Fontes:
+ *   https://doc.evolution-api.com/
+ *   https://github.com/EvolutionAPI/evolution-api
+ */
+function verifyWebhookSignature(req: any, _rawBody: string): boolean {
+  const expected = process.env.EVOLUTION_API_KEY || process.env.AUTHENTICATION_API_KEY;
+  if (!expected) {
+    // Fail closed: sem chave configurada, sempre rejeita.
+    return false;
+  }
+  const provided =
+    (req.headers['apikey'] as string | undefined) ||
+    (req.headers['x-api-key'] as string | undefined) ||
+    (req.headers['authorization'] as string | undefined)?.replace(/^Bearer\s+/i, '');
+  if (!provided) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
+  } catch {
+    return false;
+  }
+}
 
 function isBusinessHour(): boolean {
-  const now = new Date();
-  const day = now.getDay();
-  const hour = now.getHours();
-  if (day === 0 || day === 6) return false;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Sao_Paulo', weekday: 'short', hour: 'numeric', hourCycle: 'h23',
+  }).formatToParts();
+  const day = parts.find(part => part.type === 'weekday')?.value;
+  const hour = Number(parts.find(part => part.type === 'hour')?.value);
+  if (day === 'Sat' || day === 'Sun') return false;
   return hour >= 8 && hour < 18;
 }
 
@@ -40,13 +78,39 @@ async function resolveInstanceId(value?: string): Promise<string | undefined> {
 
 export async function webhookHandler(req: any, res: any, url: URL) {
   const path = url.pathname;
+  if (path === '/webhook/wa-akg' && req.method === 'POST' && waAkgSelected()) {
+    const event = readWaAkgEvent(await readRawBody(req), req.headers['x-webhook-signature']);
+    if (event) await queueAutomationInput('inbound:' + event.data.key.remoteJid, () => handleEvolutionEvent(event));
+    return json(res, 200, { ok: true });
+  }
+  if (waAkgSelected()) return json(res, 404, { error: 'Webhook indisponivel' });
 
   if (path === '/webhook/evolution' && req.method === 'POST') {
+    // Rate limit: 200 webhooks/min por IP
+    const rl = checkRateLimit(req, { windowMs: 60_000, max: 200 });
+    if (!rl.allowed) {
+      return json(res, 429, { error: 'Too many requests' });
+    }
+
+    // Lê raw body para verificação de assinatura
+    let rawBody = '';
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    rawBody = Buffer.concat(chunks).toString('utf8');
+
+    if (!verifyWebhookSignature(req, rawBody)) {
+      logger.warn('webhook signature invalid', { ip: req.socket?.remoteAddress });
+      return json(res, 401, { error: 'Invalid signature' });
+    }
+
+    let body: any;
+    try { body = rawBody ? JSON.parse(rawBody) : {}; } catch {
+      return json(res, 400, { error: 'Invalid JSON' });
+    }
+
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true }));
 
-    let body: any;
-    try { body = await readBody(req); } catch { return; }
     try {
       await handleEvolutionEvent(body);
     } catch (e: any) {
@@ -150,13 +214,15 @@ async function handleEvolutionEvent(event: any) {
     content: text,
     media_url: mediaUrl,
     media_mime: mime,
+    metadata: event.waAkgMedia ? JSON.stringify({ waAkgMedia: true }) : null,
     status: 'received',
   });
 
-  await ConversationRepository.update(conv.id, {
-    last_message_at: new Date().toISOString(),
-    unread_count: (conv.unread_count || 0) + 1,
-  });
+  await qe(
+    'UPDATE whatsapp_conversations SET last_message_at = now(), unread_count = COALESCE(unread_count, 0) + 1 WHERE id = $1',
+    [conv.id],
+  );
+  publish('conversations', 'updated', { id: conv.id });
 
   // Cria lead se não existir
   let leadId = conv.lead_id;
@@ -167,6 +233,20 @@ async function handleEvolutionEvent(event: any) {
     leadId = lead_id;
     await ConversationRepository.update(conv.id, { lead_id });
     await recordEvent({ lead_id: leadId, type: 'whatsapp_started', description: 'Conversa WhatsApp iniciada' });
+  }
+
+  const referral = data.referral;
+  const adId = typeof referral?.source_id === 'string' && /^\d{6,30}$/.test(referral.source_id)
+    ? referral.source_id : null;
+  const click = typeof referral?.ctwa_clid === 'string' && /^[\w.~-]{8,500}$/.test(referral.ctwa_clid)
+    ? referral.ctwa_clid : null;
+  const tag = text.match(/\bPESMETA-(1106023905351040|818488398991846)-([0-9]{6,30})\b/i);
+  const native = referral?.source_type === 'ad' || Boolean(click);
+  const reference = native ? adId : tag?.[2];
+  if (messageId && (reference || click)) {
+    await qe(`INSERT INTO whatsapp_ad_attribution (message_id, conversation_id, lead_id, origin, account_id, reference_id, click_id)
+      VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (message_id) DO NOTHING`,
+      [messageId, conv.id, leadId, native ? 'ad_referral' : 'message_tag', native ? null : tag?.[1] || null, reference || 'unknown', click]);
   }
 
   // Atualiza última atividade do lead
@@ -194,6 +274,7 @@ async function handleEvolutionEvent(event: any) {
 
     await createNotification({
       type: 'new_message_popup',
+      skipDedupe: true,
       title: `Nova mensagem de ${displayName}`,
       body: preview,
       data: { conversation_id: conv.id, lead_id: leadId, message_id: messageId, phone, contact_id: contactId },
@@ -201,27 +282,42 @@ async function handleEvolutionEvent(event: any) {
     });
   }
 
-  // Só inicia automação para NOVAS conversas e se não tiver no_automation
-  if (isNewConversation) {
-    // Verifica se contato tem automação desabilitada
-    if (contact?.no_automation) {
-      logger.info('automation skipped: contact has no_automation flag', { phone, contactId });
-    } else if (conv.automation_status !== 'paused' && conv.status !== 'human') {
-      if (conv.automation_status === 'idle') {
-        const offHoursMsg = !isBusinessHour() ? await getSetting('automation_off_hours_message') : null;
-        if (offHoursMsg) {
-          const { Evolution } = await import('../services/evolution.js');
-          try {
-            const number = phone.length <= 11 ? `55${phone}` : phone;
-            await Evolution.sendText({ number, text: offHoursMsg, instanceName });
-          } catch (e: any) {
-            logger.error('failed to send off-hours message', { error: String(e?.message || e) });
-          }
+  const allowedSender = process.env.WHATSAPP_AUTOMATION_ALLOWED_SENDER?.trim();
+  if (allowedSender && phone !== allowedSender) return;
+  if (contact?.no_automation || !text.trim() || event.waAkgMedia) return;
+  await queueAutomationInput(conv.id, async () => {
+    const current = await ConversationRepository.findById(conv.id);
+    if (!current || current.status === 'human' || current.status === 'closed' ||
+      ['paused', 'completed', 'transferred'].includes(current.automation_status)) return;
+
+    if (current.automation_status === 'idle' && !current.automation_id) {
+      const offHoursMsg = !isBusinessHour() ? await getSetting('automation_off_hours_message') : null;
+      if (offHoursMsg) {
+        const { Evolution } = await import('../services/evolution.js');
+        try {
+          const number = phone.length <= 11 ? `55${phone}` : phone;
+          await Evolution.sendText({ number, text: offHoursMsg, instanceName });
+        } catch (error) {
+          logger.error('failed to send off-hours message', { error: String(error) });
         }
-        await startAutomation(conv.id, undefined, instanceName);
-      } else {
-        await processIncomingMessage(conv.id, text, instanceName);
       }
+      await startAutomation(current.id, undefined, instanceName);
+    } else if (current.automation_status === 'waiting_input' || current.automation_status === 'running') {
+      await processIncomingMessage(current.id, text, instanceName);
     }
+    publish('conversations', 'updated', { id: current.id });
+  });
+}
+
+const automationInputs = new Map<string, Promise<void>>();
+
+async function queueAutomationInput(conversationId: string, work: () => Promise<void>) {
+  const previous = automationInputs.get(conversationId) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(work);
+  automationInputs.set(conversationId, next);
+  try {
+    await next;
+  } finally {
+    if (automationInputs.get(conversationId) === next) automationInputs.delete(conversationId);
   }
 }

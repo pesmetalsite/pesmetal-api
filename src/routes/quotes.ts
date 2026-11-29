@@ -15,7 +15,7 @@ import { authenticate } from '../lib/auth.js';
 import { QuoteRepository, LeadEventRepository } from '../repositories/miscRepos.js';
 import { ContactRepository } from '../repositories/contactRepo.js';
 import { ApiError, asyncHandler } from '../lib/errors.js';
-import { q, q1 } from '../lib/db.js';
+import { q, q1, withTransaction } from '../lib/db.js';
 import { Evolution } from '../services/evolution.js';
 import { createNotification } from '../services/notifications.js';
 import { logger } from '../lib/logger.js';
@@ -313,13 +313,19 @@ export const quotesRouter = asyncHandler(async (req, res, url) => {
     if (!body?.title) throw ApiError.validation('title é obrigatório');
     const items = Array.isArray(body.items) ? body.items.filter((i: any) => i?.description) : [];
     const amount = Number(body.amount) || items.reduce((s: number, i: any) => s + (Number(i.quantity ?? i.qty ?? 1) * Number(i.unit_price ?? i.price ?? 0)), 0);
-    const { id, number } = await QuoteRepository.insert({
-      ...body,
-      user_id: user.id,
-      amount,
-      items: items.length ? items : null,
-      status: ['draft', 'sent', 'accepted', 'expired'].includes(body.status) ? body.status : 'draft',
+    const { id, number, contactId } = await withTransaction(async () => {
+      const contactId = body.customer ? await ContactRepository.saveCustomer(body.customer, false) : body.contact_id;
+      const quote = await QuoteRepository.insert({
+        ...body,
+        contact_id: contactId,
+        user_id: user.id,
+        amount,
+        items: items.length ? items : null,
+        status: ['draft', 'sent', 'accepted', 'expired'].includes(body.status) ? body.status : 'draft',
+      });
+      return { ...quote, contactId };
     });
+    if (contactId) publish('contacts', 'updated', { id: contactId });
     if (body.lead_id) await LeadEventRepository.insert({ lead_id: body.lead_id, user_id: user.id, type: 'quote_created', description: `Orçamento ${number} criado` });
     await createNotification({ type: 'quote_created', title: 'Novo orçamento', body: `${body.title} (${number})`, data: { quote_id: id }, userId: user.id });
     publish('quotes', 'created', { id, number });
@@ -338,16 +344,23 @@ export const quotesRouter = asyncHandler(async (req, res, url) => {
     const existing = await QuoteRepository.findById(idMatch[1]);
     if (!existing) throw ApiError.notFound('Orçamento não encontrado');
     const items = Array.isArray(body.items) ? body.items.filter((i: any) => i?.description) : undefined;
-    await QuoteRepository.update(idMatch[1], {
-      ...body,
-      amount: Number(body.amount) || (items ? items.reduce((s: number, i: any) => s + (Number(i.quantity ?? i.qty ?? 1) * Number(i.unit_price ?? i.price ?? 0)), 0) : existing.amount),
-      items,
-      status: body.status && ['draft', 'sent', 'accepted', 'expired'].includes(body.status) ? body.status : undefined,
+    const contactId = await withTransaction(async () => {
+      const contactId = body.customer ? await ContactRepository.saveCustomer(body.customer, false) : body.contact_id;
+      await QuoteRepository.update(idMatch[1], {
+        ...body,
+        ...(contactId !== undefined ? { contact_id: contactId } : {}),
+        amount: Number(body.amount) || (items ? items.reduce((s: number, i: any) => s + (Number(i.quantity ?? i.qty ?? 1) * Number(i.unit_price ?? i.price ?? 0)), 0) : existing.amount),
+        items,
+        status: body.status && ['draft', 'sent', 'accepted', 'expired'].includes(body.status) ? body.status : undefined,
+      });
+      return contactId;
     });
+    if (contactId) publish('contacts', 'updated', { id: contactId });
     publish('quotes', 'updated', { id: idMatch[1] });
     return json(res, 200, { ok: true });
   }
   if (idMatch && method === 'DELETE') {
+    if (user.role === 'atendente') throw ApiError.forbidden('Apenas admin/gestor pode deletar orçamentos');
     await QuoteRepository.update(idMatch[1], { status: 'deleted' });
     publish('quotes', 'deleted', { id: idMatch[1] });
     return json(res, 200, { ok: true });
@@ -463,7 +476,7 @@ export const quotesRouter = asyncHandler(async (req, res, url) => {
       }
 
       // 6) Sucesso: marca como enviado, registra mensagem e notificação
-      await QuoteRepository.markSent(quote.id, user.id);
+      const status = await QuoteRepository.markSent(quote.id, user.id);
       await MessageRepository_insertOutgoing(quote.conversation_id, user.id, `📄 Orçamento ${quote.number} enviado (${fileName})`);
       await createNotification({ type: 'quote_sent', title: 'Orçamento enviado', body: `${quote.title || quote.number} enviado por WhatsApp`, data: { quote_id: quote.id }, userId: user.id });
 
@@ -472,8 +485,8 @@ export const quotesRouter = asyncHandler(async (req, res, url) => {
         conversation: quote.conversation_id, user: user.id, instance: instanceName || 'default',
         evolutionKey: sendResult?.key?.id || null,
       });
-      publish('quotes', 'updated', { id: quote.id, status: 'sent' });
-      return json(res, 200, { ok: true, status: 'sent', fileName, key: sendResult?.key?.id || null });
+      publish('quotes', 'updated', { id: quote.id, status });
+      return json(res, 200, { ok: true, status, fileName, key: sendResult?.key?.id || null });
     } finally {
       sendingLocks.delete(sendMatch[1]);
     }
@@ -494,9 +507,11 @@ export const quotesRouter = asyncHandler(async (req, res, url) => {
     return json(res, 201, { id, number });
   }
 
-  // GET /quotes/expiring/notify — verifica orçamentos próximos da expiração
+  // POST /quotes/expiring/notify — verifica orçamentos próximos da expiração
+  // (POST para não ser acidentalmente disparado via prefetch/cache)
   const expMatch = path.match(/^\/quotes\/expiring\/notify$/);
-  if (expMatch && method === 'GET') {
+  if (expMatch && method === 'POST') {
+    if (user.role === 'atendente') throw ApiError.forbidden('Apenas admin/gestor');
     const expiring = await QuoteRepository.findExpiringSoon(3);
     for (const q of expiring) {
       await createNotification({
@@ -508,11 +523,7 @@ export const quotesRouter = asyncHandler(async (req, res, url) => {
       });
     }
     const expired = await QuoteRepository.findExpired();
-    for (const q of expired) {
-      await QuoteRepository.update(q.id, { status: 'deleted' });
-      logger.info('retention: quote auto-deleted', { id: q.id, number: q.number });
-    }
-    return json(res, 200, { expiring: expiring.length, expired: expired.length, deleted: expired.length });
+    return json(res, 200, { expiring: expiring.length, expired: expired.length, deleted: 0 });
   }
 
   throw ApiError.notFound('Endpoint quotes');

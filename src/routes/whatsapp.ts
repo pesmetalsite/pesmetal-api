@@ -1,3 +1,5 @@
+import { publish } from '../services/realtime.js';
+import { waAkgSelected, waAkgSession, downloadWaAkgMedia } from '../services/waAkg.js';
 /**
  * WhatsApp Router refatorado — usa ConversationRepository + MessageRepository.
  */
@@ -18,16 +20,42 @@ export const whatsappRouter = asyncHandler(async (req, res, url) => {
   const path = url.pathname;
   const method = req.method;
 
+  const attachment = path.match(/^\/whatsapp\/media\/([\w-]+)$/);
+  if (attachment && method === 'GET') {
+    const row = await q1(`SELECT m.external_id, m.media_url, m.metadata FROM whatsapp_messages m
+      WHERE m.id = $1 AND m.direction = 'incoming'`, [attachment[1]]);
+    if (!row?.media_url || !row.external_id || !JSON.parse(row.metadata || '{}').waAkgMedia) throw ApiError.notFound('Anexo');
+    const upstream = await downloadWaAkgMedia(row.media_url, row.external_id);
+    const reader = upstream.body!.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.length;
+        if (size > 15 * 1024 * 1024) throw new ApiError(413, 'validation_error', 'Anexo acima de 15 MB');
+        chunks.push(value);
+      }
+    } finally { await reader.cancel(); }
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, no-store', 'Access-Control-Expose-Headers': 'Content-Disposition',
+      'Content-Disposition': `attachment; filename="anexo.${row.media_url.split('.').at(-1)}"`,
+    });
+    return res.end(Buffer.concat(chunks));
+  }
+
   // GET /whatsapp/webhook-url — retorna a URL do webhook esperado
   if (path === '/whatsapp/webhook-url' && method === 'GET') {
-    const baseUrl = process.env.API_BASE_URL || `https://lucid-contentment-production-17bc.up.railway.app`;
-    return json(res, 200, { url: `${baseUrl}/webhook/evolution` });
+    const baseUrl = process.env.API_BASE_URL || `https://pesmetal-api-production.up.railway.app`;
+    return json(res, 200, { url: `${baseUrl}/webhook/${waAkgSelected() ? 'wa-akg' : 'evolution'}` });
   }
 
   // POST /whatsapp/webhook-url — configura o webhook na Evolution API
   if (path === '/whatsapp/webhook-url' && method === 'POST') {
-    const baseUrl = process.env.API_BASE_URL || `https://lucid-contentment-production-17bc.up.railway.app`;
-    const webhookUrl = `${baseUrl}/webhook/evolution`;
+    if (waAkgSelected() && user.role === 'atendente') throw ApiError.forbidden();
+    const baseUrl = process.env.API_BASE_URL || `https://pesmetal-api-production.up.railway.app`;
+    const webhookUrl = `${baseUrl}/webhook/${waAkgSelected() ? 'wa-akg' : 'evolution'}`;
     try {
       await Evolution.setWebhook({
         url: webhookUrl,
@@ -35,14 +63,14 @@ export const whatsappRouter = asyncHandler(async (req, res, url) => {
       });
       return json(res, 200, { ok: true, url: webhookUrl });
     } catch (err: any) {
-      return json(res, 502, { error: 'Falha ao configurar webhook na Evolution API', detail: String(err?.message || err) });
+      return json(res, 502, { error: 'Falha ao configurar webhook do WhatsApp', detail: String(err?.message || err) });
     }
   }
 
   // GET /whatsapp/status
   if (path === '/whatsapp/status' && method === 'GET') {
     const state = await Evolution.getConnectionState();
-    return json(res, 200, { ...state, configured: !!process.env.EVOLUTION_API_URL });
+    return json(res, 200, { ...state, configured: !!(waAkgSelected() ? process.env.WA_AKG_BASE_URL : process.env.EVOLUTION_API_URL) });
   }
 
   // POST /whatsapp/conversations — inicia uma conversa manual sem duplicar contato/conversa
@@ -106,8 +134,9 @@ export const whatsappRouter = asyncHandler(async (req, res, url) => {
   if (convMatch && method === 'GET') {
     const row = await q1(`
       SELECT wc.*, c.name as contact_name, c.custom_name, c.phone as contact_phone, c.company as contact_company,
-             c.is_favorite, c.no_automation,
+             c.is_favorite, c.no_automation, c.tags as contact_tags,
              l.name as lead_name, l.stage_id, ps.name as stage_name, ps.color as stage_color,
+             l.source as lead_source, l.campaign, l.utm_campaign, l.utm_source, l.utm_medium, l.adset, l.ad_name, l.fbclid, l.utm_content,
              (SELECT content FROM whatsapp_messages WHERE conversation_id = wc.id ORDER BY created_at DESC, id DESC LIMIT 1) AS last_message
       FROM whatsapp_conversations wc
       JOIN contacts c ON c.id = wc.contact_id
@@ -191,26 +220,59 @@ export const whatsappRouter = asyncHandler(async (req, res, url) => {
 
   if (msgsMatch && method === 'POST') {
     const body = await readBody(req);
-    if (!body.text) throw ApiError.validation('text obrigatório');
+    if (!body.text && !body.media_url) throw ApiError.validation('text ou media_url obrigatório');
     const conv = await ConversationRepository.findById(msgsMatch[1]);
     if (!conv) throw ApiError.notFound('Conversa');
     const contact = await ContactRepository.findById(conv.contact_id);
     if (!contact) throw ApiError.notFound('Contato');
     const number = formatNumber(contact.phone);
     const senderName = await getSenderNameForConversation(msgsMatch[1]);
-    const prefixedText = senderName ? `*${senderName}*\n${body.text}` : body.text;
+    const prefixedText = body.text && senderName ? `*${senderName}*\n${body.text}` : (body.text || '');
     const instanceName = (conv as any).instance_id
       ? (await q1(`SELECT instance_name FROM whatsapp_instances WHERE id = $1`, [(conv as any).instance_id]) as any)?.instance_name
       : undefined;
+    const proto = (req.headers['x-forwarded-proto'] as string) || 'https';
+    const host = (req.headers['x-forwarded-host'] as string) || req.headers.host || 'localhost';
+
+    const clientId = typeof body.client_id === 'string' && body.client_id.length <= 128 && body.client_id
+      ? body.client_id : null;
+    const reservation = clientId ? conv.id + ':' + clientId : null;
+    const findReservation = () => q1(
+      'SELECT id, status FROM whatsapp_messages WHERE conversation_id = $1 AND client_id IN ($2, $3)',
+      [conv.id, reservation, clientId],
+    );
+    let msgId: string | undefined;
     try {
-      await Evolution.sendText({ number, text: prefixedText, instanceName });
-      const id = await MessageRepository.insert({
-        conversation_id: msgsMatch[1], direction: 'outgoing', type: 'text',
-        content: body.text, status: 'sent', sent_by_user_id: user.id,
+      if (reservation) {
+        const existing = await findReservation();
+        if (existing) return json(res, 200, { ...existing, deduplicated: true });
+      }
+      const mediaType = ['image', 'audio', 'video', 'document'].includes(body.media_type) ? body.media_type : null;
+      if (body.media_url && !mediaType) throw ApiError.validation('Tipo de anexo inválido');
+      const isMedia = Boolean(body.media_url && mediaType);
+      msgId = await MessageRepository.insert({
+        conversation_id: conv.id, direction: 'outgoing', type: isMedia ? mediaType : 'text',
+        content: body.text || '', media_url: isMedia ? body.media_url : null,
+        media_mime: isMedia ? body.media_mime || null : null,
+        status: 'pending', sent_by_user_id: user.id, client_id: reservation,
       });
+      const result = isMedia
+        ? await Evolution.sendMedia({
+          number, mediaType, media: /^https?:\/\//i.test(body.media_url) ? body.media_url : new URL(body.media_url, `${proto}://${host}`).href,
+          fileName: body.file_name, caption: body.text, instanceName,
+        })
+        : await Evolution.sendText({ number, text: prefixedText, instanceName });
+      await MessageRepository.updateStatus(msgId, 'sent', result?.key?.id);
       await ConversationRepository.update(msgsMatch[1], { last_message_at: new Date().toISOString(), status: 'human', automation_status: 'paused', human_started_at: new Date().toISOString(), human_started_by: user.id });
-      return json(res, 201, { id, status: 'sent' });
+      publish('conversations', 'updated', { id: conv.id });
+      return json(res, 201, { id: msgId, status: 'sent', client_id: body.client_id || null });
     } catch (err: any) {
+      if (!msgId && err.code === '23505' && reservation) {
+        const existing = await findReservation();
+        if (existing) return json(res, 200, { ...existing, deduplicated: true });
+      }
+      if (!msgId && err instanceof ApiError) throw err;
+      if (msgId) await qe("UPDATE whatsapp_messages SET status = 'failed' WHERE id = $1 AND status = 'pending'", [msgId]);
       return json(res, 502, { error: 'Falha ao enviar', code: 'integration_error', detail: String(err?.message || err) });
     }
   }
@@ -255,6 +317,10 @@ function chatUpdatedAt(chat: any): number {
 }
 
 async function syncConversations(instanceName?: string) {
+  const channel = waAkgSelected()
+    ? await q1('SELECT id FROM whatsapp_instances WHERE active = 1 AND instance_name = $1', [instanceName || waAkgSession()])
+    : null;
+  if (waAkgSelected() && !channel) throw ApiError.notFound('Sessão WA-AKG do CRM');
   let imported = 0;
   let skipped = 0;
   let messagesFound = 0;
@@ -283,9 +349,9 @@ async function syncConversations(instanceName?: string) {
     const mediaUrl = message.imageMessage?.url || message.documentMessage?.url || message.videoMessage?.url || message.audioMessage?.url || null;
     const mime = message.imageMessage?.mimetype || message.documentMessage?.mimetype || message.videoMessage?.mimetype || message.audioMessage?.mimetype || null;
     const contactId = await findOrCreateContactId(phone, { name: item.pushName || phone });
-    let conversation = await ConversationRepository.findByContactId(contactId);
+    let conversation = await ConversationRepository.findByContactId(contactId, channel?.id);
     if (!conversation) {
-      const id = await ConversationRepository.insert({ contact_id: contactId, status: 'active', automation_status: 'idle' });
+      const id = await ConversationRepository.insert({ contact_id: contactId, instance_id: channel?.id, status: 'active', automation_status: 'idle' });
       conversation = (await ConversationRepository.findById(id))!;
     }
     const ts = Number(item.messageTimestamp || item.timestamp || 0);
@@ -341,7 +407,7 @@ async function syncConversations(instanceName?: string) {
   }
 
   // 2) Fallback: findMessages global agrupado por chat quando findChats não rendeu 50
-  if (processed < SYNC_TARGET) {
+  if (!waAkgSelected() && processed < SYNC_TARGET) {
     try {
       const rawAll = await Evolution.findMessages({ limit: 5000, instanceName });
       const records = extractMessageRecords(rawAll).slice(0, 5000);

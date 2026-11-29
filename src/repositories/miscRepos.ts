@@ -1,7 +1,7 @@
 /**
  * Repositories auxiliares (services, projects, appointments, quotes, lead events).
  */
-import { q, q1, qe } from '../lib/db.js';
+import { q, q1, qe, portableNullsLast, portableNowPlusDays } from '../lib/db.js';
 
 // === Services ===
 export interface ServiceRow {
@@ -88,7 +88,7 @@ export const AppointmentRepository = {
                LEFT JOIN users u ON u.id = a.user_id
                LEFT JOIN leads l ON l.id = a.lead_id
                LEFT JOIN quotes qt ON qt.id = a.quote_id
-               WHERE ${where.join(' AND ')} ORDER BY a.date ASC, a.time ASC NULLS LAST`, params)) as any[];
+               WHERE ${where.join(' AND ')} ORDER BY a.date ASC, ${portableNullsLast('a.time')}`, params)) as any[];
   },
   async insert(d: Partial<AppointmentRow> & Pick<AppointmentRow, 'title' | 'type' | 'date'>): Promise<string> {
     const id = d.id || `apt_${crypto.randomUUID().slice(0, 16)}`;
@@ -166,11 +166,12 @@ export const QuoteRepository = {
     await qe(`UPDATE quotes SET ${sets.join(', ')} WHERE id = $${params.length}`, params);
   },
   async delete(id: string): Promise<void> { await qe(`DELETE FROM quotes WHERE id = $1`, [id]); },
-  async markSent(id: string, userId: string): Promise<void> {
-    await qe(`UPDATE quotes SET sent_at = now(), sent_by = $2, status = 'sent', updated_at = now() WHERE id = $1`, [id, userId]);
+  async markSent(id: string, userId: string): Promise<string> {
+    const row = await q1(`UPDATE quotes SET sent_at = now(), sent_by = $2, status = CASE WHEN status IN ('accepted', 'approved') THEN status ELSE 'sent' END, updated_at = now() WHERE id = $1 RETURNING status`, [id, userId]);
+    return row?.status ?? 'sent';
   },
   async findExpiringSoon(days: number = 3): Promise<any[]> {
-    return (await q(`SELECT * FROM quotes WHERE retention_expires_at <= now() + ($1 || ' days')::interval AND status NOT IN ('deleted') AND sent_at IS NOT NULL`, [days])) as any[];
+    return (await q(`SELECT * FROM quotes WHERE retention_expires_at <= ${portableNowPlusDays()} AND status NOT IN ('deleted') AND sent_at IS NOT NULL`, [days])) as any[];
   },
   async findExpired(): Promise<any[]> {
     return (await q(`SELECT * FROM quotes WHERE retention_expires_at < now() AND status != 'deleted'`)) as any[];

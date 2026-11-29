@@ -3,7 +3,7 @@
  * Toda comunicação com a Evolution API passa por aqui.
  * O resto do sistema NÃO deve fazer fetch direto para a Evolution API.
  */
-import { nanoid } from 'nanoid';
+import { sendWaAkgText, waAkgSelected, waAkgSession, waAkgStatus, waAkgChats, waAkgHistory, waAkgWebhook, waAkgMedia } from './waAkg.js';
 
 const DEFAULT_INSTANCE = process.env.EVOLUTION_INSTANCE || 'pesmetal-main';
 
@@ -60,6 +60,7 @@ export const Evolution = {
   instance: DEFAULT_INSTANCE,
 
   async getConnectionState(instanceName?: string) {
+    if (waAkgSelected()) return { state: await waAkgStatus(instanceName), instance: instanceName || waAkgSession() };
     if (!getBaseUrl() || !getApiKey()) return { state: 'unconfigured', instance: resolveInstance(instanceName) };
     try {
       const r = await call(`/instance/connectionState/${resolveInstance(instanceName)}`, 'GET');
@@ -70,6 +71,7 @@ export const Evolution = {
   },
 
   async sendText({ number, text, delay, instanceName }: SendTextInput) {
+    if (waAkgSelected()) return sendWaAkgText(number, text, instanceName);
     return call(`/message/sendText/${resolveInstance(instanceName)}`, 'POST', {
       number,
       text,
@@ -78,6 +80,7 @@ export const Evolution = {
   },
 
   async sendMedia({ number, mediaType, media, fileName, caption, instanceName }: SendMediaInput) {
+    if (waAkgSelected()) return waAkgMedia({ number, media, mediaType, fileName, caption, session: instanceName });
     return call(`/message/sendMedia/${resolveInstance(instanceName)}`, 'POST', {
       number,
       mediatype: mediaType,
@@ -90,6 +93,7 @@ export const Evolution = {
 
   async sendPresence(number: string, presence: 'composing' | 'recording' | 'paused', instanceName?: string) {
     try {
+      if (waAkgSelected()) return null;
       return call(`/message/sendPresence/${resolveInstance(instanceName)}`, 'POST', { number, presence });
     } catch {
       return null;
@@ -97,6 +101,7 @@ export const Evolution = {
   },
 
   async setWebhook({ url, events, enabled = true, instanceName }: { url: string; events: string[]; enabled?: boolean; instanceName?: string }) {
+    if (waAkgSelected()) return waAkgWebhook(new URL('/webhook/wa-akg', url).href, instanceName);
     return call(`/webhook/set/${resolveInstance(instanceName)}`, 'POST', {
       url,
       webhook_by_events: false,
@@ -106,10 +111,12 @@ export const Evolution = {
   },
 
   async findChats({ instanceName }: { instanceName?: string } = {}) {
+    if (waAkgSelected()) return waAkgChats(instanceName);
     return call(`/chat/findChats/${resolveInstance(instanceName)}`, 'POST', {});
   },
 
   async findMessages({ number, limit = 10000, instanceName }: { number?: string; limit?: number; instanceName?: string } = {}) {
+    if (waAkgSelected()) return waAkgHistory(number, limit, instanceName);
     const body = number ? { where: { key: { remoteJid: number } }, limit } : { limit };
     return call(`/chat/findMessages/${resolveInstance(instanceName)}`, 'POST', body);
   },
