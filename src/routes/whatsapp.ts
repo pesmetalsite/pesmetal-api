@@ -4,7 +4,7 @@ import { waAkgSelected, waAkgSession, downloadWaAkgMedia } from '../services/waA
  * WhatsApp Router refatorado — usa ConversationRepository + MessageRepository.
  */
 import { json, readBody, getQuery } from '../lib/http.js';
-import { authenticate } from '../lib/auth.js';
+import { authenticate, verifyToken } from '../lib/auth.js';
 import { q, q1, qe } from '../lib/db.js';
 import { ConversationRepository, MessageRepository } from '../repositories/conversationRepo.js';
 import { ContactRepository } from '../repositories/contactRepo.js';
@@ -15,34 +15,70 @@ import { logger } from '../lib/logger.js';
 import { ApiError, asyncHandler } from '../lib/errors.js';
 
 export const whatsappRouter = asyncHandler(async (req, res, url) => {
-  const user = await authenticate(req);
-  if (!user) throw ApiError.unauthorized();
   const path = url.pathname;
   const method = req.method;
 
   const attachment = path.match(/^\/whatsapp\/media\/([\w-]+)$/);
+
+  let user = await authenticate(req);
+  // <img>/<audio>/download direto não conseguem mandar header Authorization;
+  // aceitamos o JWT por query string apenas nesta rota.
+  if (!user && attachment && method === 'GET') {
+    const token = url.searchParams.get('token');
+    if (token) {
+      try {
+        const payload: any = verifyToken(token);
+        if (payload?.userId) user = { id: payload.userId, role: payload.role, email: payload.email } as any;
+      } catch { /* token inválido */ }
+    }
+  }
+  if (!user) throw ApiError.unauthorized();
+
   if (attachment && method === 'GET') {
     const row = await q1(`SELECT m.external_id, m.media_url, m.metadata FROM whatsapp_messages m
       WHERE m.id = $1 AND m.direction = 'incoming'`, [attachment[1]]);
     if (!row?.media_url || !row.external_id || !JSON.parse(row.metadata || '{}').waAkgMedia) throw ApiError.notFound('Anexo');
     const upstream = await downloadWaAkgMedia(row.media_url, row.external_id);
-    const reader = upstream.body!.getReader();
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.length;
-        if (size > 15 * 1024 * 1024) throw new ApiError(413, 'validation_error', 'Anexo acima de 15 MB');
-        chunks.push(value);
-      }
-    } finally { await reader.cancel(); }
-    res.writeHead(200, {
-      'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, no-store', 'Access-Control-Expose-Headers': 'Content-Disposition',
-      'Content-Disposition': `attachment; filename="anexo.${row.media_url.split('.').at(-1)}"`,
-    });
-    return res.end(Buffer.concat(chunks));
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    if (!buf.length) throw ApiError.notFound('Anexo vazio');
+    if (buf.length > 64 * 1024 * 1024) throw new ApiError(413, 'validation_error', 'Anexo acima de 64 MB');
+
+    const file = (row.media_url.split('/').pop() || 'anexo');
+    const ext = (file.split('.').pop() || '').toLowerCase();
+    const MIME: Record<string, string> = {
+      jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
+      mp4: 'video/mp4', mov: 'video/quicktime', '3gp': 'video/3gpp',
+      ogg: 'audio/ogg', opus: 'audio/ogg', mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav',
+      pdf: 'application/pdf', doc: 'application/msword',
+      docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      xls: 'application/vnd.ms-excel',
+      xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      zip: 'application/zip', txt: 'text/plain', csv: 'text/csv',
+    };
+    const type = MIME[ext] || 'application/octet-stream';
+    const inline = type.startsWith('audio/') || type.startsWith('image/');
+    const headers: Record<string, string | number> = {
+      'Content-Type': type,
+      'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${file}"`,
+      'Cache-Control': 'private, max-age=300',
+      'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length, Content-Range',
+      'Accept-Ranges': 'bytes',
+    };
+
+    const range = String(req.headers['range'] || '');
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (match) {
+      let start = match[1] ? parseInt(match[1], 10) : 0;
+      let end = match[2] ? parseInt(match[2], 10) : buf.length - 1;
+      if (!Number.isFinite(start) || start < 0) start = 0;
+      if (!Number.isFinite(end) || end >= buf.length) end = buf.length - 1;
+      if (start > end) { res.writeHead(416, { 'Content-Range': `bytes */${buf.length}` }); return res.end(); }
+      res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${buf.length}`, 'Content-Length': String(end - start + 1) });
+      return res.end(buf.subarray(start, end + 1));
+    }
+
+    res.writeHead(200, { ...headers, 'Content-Length': String(buf.length) });
+    return res.end(buf);
   }
 
   // GET /whatsapp/webhook-url — retorna a URL do webhook esperado

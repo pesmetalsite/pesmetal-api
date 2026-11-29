@@ -232,14 +232,43 @@ export function isWaAkgMediaPath(path: unknown, providerId: string): path is str
   return new RegExp('^/api/media/[A-Za-z0-9_-]{6,64}-' + providerId + '\\.[a-z0-9]{1,10}$', 'i').test(path);
 }
 
+async function archivedMedia(path: string): Promise<Response | null> {
+  const bucket = process.env.WA_MEDIA_BUCKET;
+  const endpoint = process.env.WA_MEDIA_BUCKET_ENDPOINT;
+  const access = process.env.WA_MEDIA_BUCKET_KEY;
+  const secret = process.env.WA_MEDIA_BUCKET_SECRET;
+  if (!bucket || !endpoint || !access || !secret) return null;
+  const file = path.split('/').pop() || '';
+  if (!/^[\w.-]{1,200}$/.test(file)) return null;
+  try {
+    const { S3Client, GetObjectCommand } = await import('@aws-sdk/client-s3');
+    const s3 = new S3Client({
+      region: process.env.WA_MEDIA_BUCKET_REGION || 'auto', endpoint, forcePathStyle: false,
+      credentials: { accessKeyId: access, secretAccessKey: secret },
+    });
+    const obj: any = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: 'media/' + file }));
+    if (!obj?.Body) return null;
+    const bytes: Uint8Array = await obj.Body.transformToByteArray();
+    return new Response(Buffer.from(bytes), {
+      status: 200,
+      headers: { 'Content-Type': obj.ContentType || 'application/octet-stream', 'Content-Length': String(bytes.length) },
+    });
+  } catch { return null; }
+}
+
 export async function downloadWaAkgMedia(path: string, providerId: string): Promise<Response> {
   if (!isWaAkgMediaPath(path, providerId)) throw ApiError.notFound('Anexo');
   const base = process.env.WA_AKG_BASE_URL;
   const key = process.env.WA_AKG_API_KEY;
-  if (!base || !key) throw ApiError.integration('WA-AKG indisponível');
-  const response = await fetch(new URL(path, base), {
-    headers: { 'x-api-key': key }, redirect: 'error', signal: AbortSignal.timeout(15000),
-  });
-  if (!response.ok || !response.body) throw ApiError.notFound('Anexo no WA-AKG');
-  return response;
+  if (base && key) {
+    try {
+      const response = await fetch(new URL(path, base), {
+        headers: { 'x-api-key': key }, redirect: 'error', signal: AbortSignal.timeout(15000),
+      });
+      if (response.ok && response.body) return response;
+    } catch { /* cai para o arquivo arquivado */ }
+  }
+  const archived = await archivedMedia(path);
+  if (archived) return archived;
+  throw ApiError.notFound('Anexo no WA-AKG');
 }
