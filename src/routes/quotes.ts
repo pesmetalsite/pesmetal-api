@@ -16,7 +16,7 @@ import { QuoteRepository, LeadEventRepository } from '../repositories/miscRepos.
 import { ContactRepository } from '../repositories/contactRepo.js';
 import { ApiError, asyncHandler } from '../lib/errors.js';
 import { q, q1 } from '../lib/db.js';
-import { Evolution } from '../services/evolution.js';
+import { Gateway } from '../services/gateway.js';
 import { createNotification } from '../services/notifications.js';
 import { logger } from '../lib/logger.js';
 import { publish } from '../services/realtime.js';
@@ -440,7 +440,7 @@ export const quotesRouter = asyncHandler(async (req, res, url) => {
 
       let sendResult: any;
       try {
-        sendResult = await Evolution.sendMedia({ number: phone, mediaType: 'document', media: base64, fileName, caption: `Orçamento ${quote.number} — ${quote.title || 'PES METAL'}`, instanceName });
+        sendResult = await Gateway.sendMedia({ number: phone, mediaType: 'document', media: base64, fileName, caption: `Orçamento ${quote.number} — ${quote.title || 'PES METAL'}`, instanceName });
       } catch (err: any) {
         const rawMsg = String(err?.message || err || 'erro desconhecido');
         logger.error('quote send: Evolution recusou o envio', {

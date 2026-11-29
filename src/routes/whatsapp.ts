@@ -7,7 +7,7 @@ import { q, q1, qe } from '../lib/db.js';
 import { ConversationRepository, MessageRepository } from '../repositories/conversationRepo.js';
 import { ContactRepository } from '../repositories/contactRepo.js';
 import { findOrCreateContactId } from '../services/crm.js';
-import { Evolution } from '../services/evolution.js';
+import { Gateway } from '../services/gateway.js';
 import { pauseAutomation, resumeAutomation } from '../services/automation.js';
 import { logger } from '../lib/logger.js';
 import { ApiError, asyncHandler } from '../lib/errors.js';
@@ -29,20 +29,20 @@ export const whatsappRouter = asyncHandler(async (req, res, url) => {
     const baseUrl = process.env.API_BASE_URL || `https://lucid-contentment-production-17bc.up.railway.app`;
     const webhookUrl = `${baseUrl}/webhook/evolution`;
     try {
-      await Evolution.setWebhook({
+      await Gateway.setWebhook({
         url: webhookUrl,
         events: ['messages.upsert', 'connection.update'],
       });
       return json(res, 200, { ok: true, url: webhookUrl });
     } catch (err: any) {
-      return json(res, 502, { error: 'Falha ao configurar webhook na Evolution API', detail: String(err?.message || err) });
+      return json(res, 502, { error: 'Webhooks são gerenciados no painel do WA-AKG', detail: String(err?.message || err) });
     }
   }
 
   // GET /whatsapp/status
   if (path === '/whatsapp/status' && method === 'GET') {
-    const state = await Evolution.getConnectionState();
-    return json(res, 200, { ...state, configured: !!process.env.EVOLUTION_API_URL });
+    const state = await Gateway.getConnectionState();
+    return json(res, 200, { ...state, configured: !!process.env.WA_AKG_API_URL });
   }
 
   // POST /whatsapp/conversations — inicia uma conversa manual sem duplicar contato/conversa
@@ -164,7 +164,7 @@ export const whatsappRouter = asyncHandler(async (req, res, url) => {
         ? (await q1(`SELECT instance_name FROM whatsapp_instances WHERE id = $1`, [(conv as any).instance_id]) as any)?.instance_name
         : undefined;
       try {
-        await Evolution.sendText({ number: formatNumber(contact.phone), text, instanceName });
+        await Gateway.sendText({ number: formatNumber(contact.phone), text, instanceName });
         await MessageRepository.insert({ conversation_id: conv.id, direction: 'outgoing', type: 'text', content: text, status: 'sent', sent_by_user_id: user.id });
       } catch (sendErr: any) {
         logger.warn('close: failed to send closing message', { error: String(sendErr?.message || sendErr) });
@@ -203,7 +203,7 @@ export const whatsappRouter = asyncHandler(async (req, res, url) => {
       ? (await q1(`SELECT instance_name FROM whatsapp_instances WHERE id = $1`, [(conv as any).instance_id]) as any)?.instance_name
       : undefined;
     try {
-      await Evolution.sendText({ number, text: prefixedText, instanceName });
+      await Gateway.sendText({ number, text: prefixedText, instanceName });
       const id = await MessageRepository.insert({
         conversation_id: msgsMatch[1], direction: 'outgoing', type: 'text',
         content: body.text, status: 'sent', sent_by_user_id: user.id,
@@ -311,7 +311,7 @@ async function syncConversations(instanceName?: string) {
     seenJids.add(remoteJid);
     if (remoteJid.endsWith('@g.us')) { groupJids.add(remoteJid); return false; }
     try {
-      const raw = await Evolution.findMessages({ number: remoteJid, limit: SYNC_MSGS_PER_CHAT, instanceName });
+      const raw = await Gateway.findMessages({ number: remoteJid, limit: SYNC_MSGS_PER_CHAT, instanceName });
       const records = extractMessageRecords(raw).slice(0, SYNC_MSGS_PER_CHAT);
       messagesFound += records.length;
       for (const item of records) {
@@ -326,7 +326,7 @@ async function syncConversations(instanceName?: string) {
 
   // 1) Chats recentes via findChats (top 50 por updatedAt)
   try {
-    const chatsRaw = await Evolution.findChats({ instanceName });
+    const chatsRaw = await Gateway.findChats({ instanceName });
     const chats = Array.isArray(chatsRaw) ? chatsRaw : chatsRaw?.chats || chatsRaw?.records || [];
     const ordered = chats
       .map((c: any) => ({ remoteJid: String(c?.key?.remoteJid || c?.remoteJid || ''), ts: chatUpdatedAt(c) }))
@@ -343,7 +343,7 @@ async function syncConversations(instanceName?: string) {
   // 2) Fallback: findMessages global agrupado por chat quando findChats não rendeu 50
   if (processed < SYNC_TARGET) {
     try {
-      const rawAll = await Evolution.findMessages({ limit: 5000, instanceName });
+      const rawAll = await Gateway.findMessages({ limit: 5000, instanceName });
       const records = extractMessageRecords(rawAll).slice(0, 5000);
       messagesFound += records.length;
       const byJid = new Map<string, any[]>();
