@@ -104,8 +104,8 @@ export const ConversationRepository = {
              l.source as lead_source, l.campaign, l.utm_campaign, l.utm_source, l.utm_medium, l.adset, l.ad_name, l.fbclid, l.utm_content,
              (SELECT content FROM whatsapp_messages WHERE conversation_id = wc.id ORDER BY created_at DESC, id DESC LIMIT 1) AS last_message
       ${base}
-      ORDER BY c.is_favorite DESC, ${portableNullsLast('COALESCE(wc.last_message_at, wc.created_at)')} DESC
-      LIMIT ? OFFSET ?
+      ORDER BY c.is_favorite DESC, ${portableNullsLast('COALESCE(wc.last_message_at, wc.created_at)', 'DESC')}
+      LIMIT $${params.length + 1} OFFSET $${params.length + 2}
     `, [...params, limit, offset]);
     return { conversations: rows, total };
   },

@@ -87,10 +87,10 @@ function normParams(params: any[]): any[] {
  */
 
 /** Postgres `NULLS LAST` → SQLite `ORDER BY col IS NULL, col` */
-export function portableNullsLast(col: string): string {
+export function portableNullsLast(col: string, direction: 'ASC' | 'DESC' = 'ASC'): string {
   return pgPool
-    ? `${col} NULLS LAST`
-    : `${col} IS NULL, ${col}`;
+    ? `${col} ${direction} NULLS LAST`
+    : `${col} IS NULL, ${col} ${direction}`;
 }
 
 /** Postgres `ILIKE` → SQLite `LIKE` (case-insensitive ASCII apenas, sem suporte a acentos) */

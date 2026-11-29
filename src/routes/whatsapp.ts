@@ -317,6 +317,10 @@ function chatUpdatedAt(chat: any): number {
 }
 
 async function syncConversations(instanceName?: string) {
+  if (waAkgSelected() && !instanceName) {
+    const def = (await q1('SELECT instance_name FROM whatsapp_instances WHERE active = 1 ORDER BY is_default DESC, created_at ASC LIMIT 1')) as any;
+    instanceName = def?.instance_name || waAkgSession();
+  }
   const channel = waAkgSelected()
     ? await q1('SELECT id FROM whatsapp_instances WHERE active = 1 AND instance_name = $1', [instanceName || waAkgSession()])
     : null;
