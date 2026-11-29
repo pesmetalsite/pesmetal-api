@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import nodePath from 'node:path';
 import { publish } from '../services/realtime.js';
 import { waAkgSelected, waAkgSession, downloadWaAkgMedia } from '../services/waAkg.js';
 /**
@@ -36,10 +38,24 @@ export const whatsappRouter = asyncHandler(async (req, res, url) => {
 
   if (attachment && method === 'GET') {
     const row = await q1(`SELECT m.external_id, m.media_url, m.metadata FROM whatsapp_messages m
-      WHERE m.id = $1 AND m.direction = 'incoming'`, [attachment[1]]);
-    if (!row?.media_url || !row.external_id || !String(row.media_url).startsWith('/api/media/')) throw ApiError.notFound('Anexo');
-    const upstream = await downloadWaAkgMedia(row.media_url, row.external_id);
-    const buf = Buffer.from(await upstream.arrayBuffer());
+      WHERE m.id = $1`, [attachment[1]]);
+    if (!row?.media_url) throw ApiError.notFound('Anexo');
+
+    // Mídia recebida vem do WhatsApp; documentos gerados pela PesMetal (ex. PDF
+    // de orçamento) ficam em /uploads no próprio servidor da API.
+    let buf: Buffer;
+    if (String(row.media_url).startsWith('/uploads/')) {
+      const name = String(row.media_url).slice('/uploads/'.length);
+      if (!/^[\w.-]{1,200}$/.test(name)) throw ApiError.notFound('Anexo');
+      const dir = nodePath.resolve(process.env.UPLOAD_DIR || nodePath.join(process.cwd(), 'data', 'uploads'));
+      const full = nodePath.join(dir, name);
+      if (!full.startsWith(dir + nodePath.sep)) throw ApiError.notFound('Anexo');
+      buf = await fs.promises.readFile(full).catch(() => { throw ApiError.notFound('Anexo'); });
+    } else {
+      if (!row.external_id || !String(row.media_url).startsWith('/api/media/')) throw ApiError.notFound('Anexo');
+      const upstream = await downloadWaAkgMedia(row.media_url, row.external_id);
+      buf = Buffer.from(await upstream.arrayBuffer());
+    }
     if (!buf.length) throw ApiError.notFound('Anexo vazio');
     if (buf.length > 64 * 1024 * 1024) throw new ApiError(413, 'validation_error', 'Anexo acima de 64 MB');
 

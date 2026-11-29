@@ -10,6 +10,8 @@
  * - PDF usa dados reais do cliente + dados da empresa (modelo real de orçamento).
  */
 import PDFDocument from 'pdfkit';
+import fs from 'node:fs';
+import nodePath from 'node:path';
 import { json, readBody, getQuery } from '../lib/http.js';
 import { authenticate } from '../lib/auth.js';
 import { QuoteRepository, LeadEventRepository } from '../repositories/miscRepos.js';
@@ -516,6 +518,18 @@ export const quotesRouter = asyncHandler(async (req, res, url) => {
       const base64 = buffer.toString('base64');
       const fileName = `PES-METAL-Orcamento-${quote.number}-${safeName(quote.contact_name || quote.lead_name)}.pdf`;
 
+      // Guarda o PDF enviado para ficar disponível no histórico da conversa
+      let sentMediaUrl: string | null = null;
+      try {
+        const uploadDir = nodePath.resolve(process.env.UPLOAD_DIR || nodePath.join(process.cwd(), 'data', 'uploads'));
+        await fs.promises.mkdir(uploadDir, { recursive: true });
+        const storedName = `orcamento-${String(quote.number || quote.id).replace(/[^\w-]/g, '')}-${Date.now().toString(36)}.pdf`;
+        await fs.promises.writeFile(nodePath.join(uploadDir, storedName), buffer);
+        sentMediaUrl = `/uploads/${storedName}`;
+      } catch (e: any) {
+        logger.warn('quote send: falha ao guardar o PDF localmente', { error: String(e?.message || e) });
+      }
+
       // 5) Envia via Evolution (document)
       logger.info('quote send: iniciando envio', {
         quote_id: quote.id, number: quote.number, customer: quote.contact_id,
@@ -548,7 +562,10 @@ export const quotesRouter = asyncHandler(async (req, res, url) => {
 
       // 6) Sucesso: marca como enviado, registra mensagem e notificação
       const status = await QuoteRepository.markSent(quote.id, user.id);
-      await MessageRepository_insertOutgoing(quote.conversation_id, user.id, `📄 Orçamento ${quote.number} enviado (${fileName})`);
+      await MessageRepository_insertOutgoing(
+        quote.conversation_id, user.id, `📄 Orçamento ${quote.number} enviado (${fileName})`,
+        sentMediaUrl ? { mediaUrl: sentMediaUrl, mime: 'application/pdf', type: 'document' } : undefined,
+      );
       await createNotification({ type: 'quote_sent', title: 'Orçamento enviado', body: `${quote.title || quote.number} enviado por WhatsApp`, data: { quote_id: quote.id }, userId: user.id });
 
       logger.info('quote send: sucesso', {
@@ -600,9 +617,16 @@ export const quotesRouter = asyncHandler(async (req, res, url) => {
   throw ApiError.notFound('Endpoint quotes');
 });
 
-async function MessageRepository_insertOutgoing(conversationId: string | null, userId: string, content: string) {
+async function MessageRepository_insertOutgoing(
+  conversationId: string | null, userId: string, content: string,
+  media?: { mediaUrl: string; mime: string; type: string },
+) {
   if (!conversationId) return;
   const { MessageRepository } = await import('../repositories/conversationRepo.js');
-  await MessageRepository.insert({ conversation_id: conversationId, direction: 'outgoing', type: 'text', content, status: 'sent', sent_by_user_id: userId });
+  await MessageRepository.insert({
+    conversation_id: conversationId, direction: 'outgoing', type: (media?.type as any) || 'text',
+    content, status: 'sent', sent_by_user_id: userId,
+    media_url: media?.mediaUrl ?? null, media_mime: media?.mime ?? null,
+  });
 }
 
