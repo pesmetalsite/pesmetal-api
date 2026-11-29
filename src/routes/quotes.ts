@@ -420,7 +420,7 @@ export const quotesRouter = asyncHandler(async (req, res, url) => {
         ...extra,
         ...(contactId !== undefined ? { contact_id: contactId } : {}),
         amount,
-        items,
+        ...(items !== undefined ? { items } : {}),
         status: body.status && ['draft', 'sent', 'accepted', 'expired'].includes(body.status) ? body.status : undefined,
       });
       return contactId;
