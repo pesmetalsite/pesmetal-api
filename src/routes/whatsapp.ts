@@ -37,7 +37,7 @@ export const whatsappRouter = asyncHandler(async (req, res, url) => {
   if (attachment && method === 'GET') {
     const row = await q1(`SELECT m.external_id, m.media_url, m.metadata FROM whatsapp_messages m
       WHERE m.id = $1 AND m.direction = 'incoming'`, [attachment[1]]);
-    if (!row?.media_url || !row.external_id || !JSON.parse(row.metadata || '{}').waAkgMedia) throw ApiError.notFound('Anexo');
+    if (!row?.media_url || !row.external_id || !String(row.media_url).startsWith('/api/media/')) throw ApiError.notFound('Anexo');
     const upstream = await downloadWaAkgMedia(row.media_url, row.external_id);
     const buf = Buffer.from(await upstream.arrayBuffer());
     if (!buf.length) throw ApiError.notFound('Anexo vazio');
