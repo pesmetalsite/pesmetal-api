@@ -386,6 +386,12 @@ const ALTERS_PG = [
   `ALTER TABLE leads ADD COLUMN IF NOT EXISTS last_activity_at timestamptz`,
   // quotes — conversation_id
   `ALTER TABLE quotes ADD COLUMN IF NOT EXISTS conversation_id text`,
+  // quotes — pagamento e desconto
+  `ALTER TABLE quotes ADD COLUMN IF NOT EXISTS payment_method text`,
+  `ALTER TABLE quotes ADD COLUMN IF NOT EXISTS installments integer`,
+  `ALTER TABLE quotes ADD COLUMN IF NOT EXISTS discount_type text`,
+  `ALTER TABLE quotes ADD COLUMN IF NOT EXISTS discount_value double precision`,
+  `ALTER TABLE quotes ADD COLUMN IF NOT EXISTS discount_label text`,
   // notifications — índice para o sino de notificações
   `CREATE INDEX IF NOT EXISTS idx_notifications_user_read_created ON notifications (user_id, read, created_at DESC)`,
 ];

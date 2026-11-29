@@ -148,16 +148,18 @@ export const QuoteRepository = {
   async insert(d: any): Promise<{ id: string; number: string }> {
     const id = d.id || `q_${crypto.randomUUID().slice(0, 16)}`;
     const number = d.number || `ORC-${Date.now().toString().slice(-6)}`;
-    await qe(`INSERT INTO quotes (id, number, lead_id, user_id, title, description, amount, valid_until, status, notes, items, contact_id, conversation_id, delivery_text, delivery_date)
-              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+    await qe(`INSERT INTO quotes (id, number, lead_id, user_id, title, description, amount, valid_until, status, notes, items, contact_id, conversation_id, delivery_text, delivery_date, payment_method, installments, discount_type, discount_value, discount_label)
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
       [id, number, d.lead_id ?? null, d.user_id ?? null, d.title, d.description ?? null, d.amount ?? 0,
        d.valid_until ?? null, d.status ?? 'draft', d.notes ?? null, d.items ? JSON.stringify(d.items) : null,
-       d.contact_id ?? null, d.conversation_id ?? null, d.delivery_text ?? null, d.delivery_date ?? null]);
+       d.contact_id ?? null, d.conversation_id ?? null, d.delivery_text ?? null, d.delivery_date ?? null,
+       d.payment_method ?? null, d.installments ?? null, d.discount_type ?? null,
+       d.discount_value ?? null, d.discount_label ?? null]);
     return { id, number };
   },
   async update(id: string, f: any): Promise<void> {
     const sets: string[] = []; const params: any[] = [];
-    for (const k of ['title','description','amount','valid_until','status','notes','contact_id','conversation_id','delivery_text','delivery_date']) {
+    for (const k of ['title','description','amount','valid_until','status','notes','contact_id','conversation_id','delivery_text','delivery_date','payment_method','installments','discount_type','discount_value','discount_label']) {
       if (k in f) { sets.push(`${k} = $${params.length + 1}`); params.push(f[k]); }
     }
     if ('items' in f) { sets.push(`items = $${params.length + 1}`); params.push(JSON.stringify(f.items || [])); }
