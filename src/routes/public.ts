@@ -40,6 +40,38 @@ export const publicRouter = asyncHandler(async (req, res, url) => {
   if (path === '/public/company' && method === 'GET') return json(res, 200, { company: await getCompany() });
   if (path === '/public/pixel' && method === 'GET') return json(res, 200, await getPixel());
 
+  // Vídeo do tutorial — servido do bucket, sem auth, com Range para o player
+  if (path === '/public/tutorial-video' && method === 'GET') {
+    const bucket = process.env.TUTORIAL_BUCKET || process.env.WA_MEDIA_BUCKET;
+    const endpoint = process.env.WA_MEDIA_BUCKET_ENDPOINT;
+    const access = process.env.WA_MEDIA_BUCKET_KEY;
+    const secret = process.env.WA_MEDIA_BUCKET_SECRET;
+    if (!bucket || !endpoint || !access || !secret) return json(res, 404, { error: 'Vídeo indisponível' });
+    try {
+      const { S3Client, GetObjectCommand } = await import('@aws-sdk/client-s3');
+      const s3 = new S3Client({
+        region: process.env.WA_MEDIA_BUCKET_REGION || 'auto', endpoint, forcePathStyle: false,
+        credentials: { accessKeyId: access, secretAccessKey: secret },
+      });
+      const range = String(req.headers['range'] || '') || undefined;
+      const obj: any = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: 'tutorial/tutorial.mp4', Range: range }));
+      const headers: Record<string, string | number> = {
+        'Content-Type': 'video/mp4',
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'public, max-age=3600',
+      };
+      if (obj.ContentRange) headers['Content-Range'] = obj.ContentRange;
+      if (obj.ContentLength) headers['Content-Length'] = String(obj.ContentLength);
+      res.writeHead(obj.ContentRange ? 206 : 200, headers);
+      if (!obj.Body) return res.end();
+      obj.Body.on?.('error', () => { try { res.end(); } catch { /* já fechou */ } });
+      obj.Body.pipe ? obj.Body.pipe(res) : res.end();
+      return;
+    } catch {
+      return json(res, 404, { error: 'Vídeo não encontrado' });
+    }
+  }
+
   if (path === '/public/leads' && method === 'POST') {
     const body = parseBody(PublicLeadSchema, await readBody(req));
     const sessionToken = body.session_token || (req.headers['x-session-token'] as string) || `s_${Date.now()}_${Math.random().toString(36).slice(2)}`;
