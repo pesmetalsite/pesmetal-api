@@ -68,6 +68,9 @@ export const instancesRouter = asyncHandler(async (req, res, url) => {
       waAkgSelected() ? null : evolutionUrl, waAkgSelected() ? null : evolutionKey,
       body.is_default ? 1 : 0,
     ]);
+    if (waAkgSelected()) {
+      try { await registerWaAkgWebhook(id, instanceName); } catch { /* webhook é reconfigurado ao conectar */ }
+    }
     return json(res, 201, { id, instance_name: instanceName });
   }
 
