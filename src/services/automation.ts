@@ -15,7 +15,7 @@ import { LeadRepository } from '../repositories/leadRepo.js';
 import { ContactRepository } from '../repositories/contactRepo.js';
 import { StageRepository } from '../repositories/stageRepo.js';
 import { LeadEventRepository } from '../repositories/miscRepos.js';
-import { Gateway } from './gateway.js';
+import { Evolution } from './evolution.js';
 import { createNotification } from './notifications.js';
 import { logger } from '../lib/logger.js';
 
@@ -182,7 +182,7 @@ async function sendMessage(ctx: HandlerContext, node: Node) {
     status: 'pending',
   });
   try {
-    await Gateway.sendText({ number, text, instanceName: getStoredInstance(conv) });
+    await Evolution.sendText({ number, text, instanceName: getStoredInstance(conv) });
     await MessageRepository.updateStatus(msgId, 'sent');
     await ConversationRepository.update(ctx.conversationId, { last_message_at: new Date().toISOString() });
   } catch (err: any) {
@@ -268,7 +268,7 @@ async function sendOutboundText(conv: any, text: string, instanceName?: string) 
     status: 'pending',
   });
   try {
-    await Gateway.sendText({ number, text, instanceName });
+    await Evolution.sendText({ number, text, instanceName });
     await MessageRepository.updateStatus(msgId, 'sent');
     await ConversationRepository.update(conv.id, { last_message_at: new Date().toISOString() });
   } catch (err: any) {

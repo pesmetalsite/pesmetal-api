@@ -36,7 +36,7 @@ export const settingsRouter = asyncHandler(async (req, res, url) => {
 
   if (path === '/settings/integrations' && method === 'GET') {
     const out = await getAll('integration_settings');
-    out.wa_akg_configured = !!process.env.WA_AKG_API_KEY;
+    out.evolution_api_key_set = !!process.env.EVOLUTION_API_KEY;
     return json(res, 200, { settings: out });
   }
   if (path === '/settings/integrations' && method === 'PUT') {

@@ -7,7 +7,6 @@ import { findOrCreateContactId, createLead, recordEvent } from '../services/crm.
 import { ConversationRepository, MessageRepository } from '../repositories/conversationRepo.js';
 import { startAutomation, processIncomingMessage } from '../services/automation.js';
 import { createNotification } from '../services/notifications.js';
-import { Gateway } from '../services/gateway.js';
 import { logger } from '../lib/logger.js';
 
 function isBusinessHour(): boolean {
@@ -30,7 +29,7 @@ async function resolveInstanceName(instanceId?: string): Promise<string | undefi
   }
   const def = (await q1(`SELECT instance_name FROM whatsapp_instances WHERE active = 1 AND is_default = 1 ORDER BY created_at ASC LIMIT 1`)) as any;
   if (def?.instance_name) return def.instance_name;
-  return process.env.WA_AKG_SESSION || undefined;
+  return process.env.EVOLUTION_INSTANCE || undefined;
 }
 
 async function resolveInstanceId(value?: string): Promise<string | undefined> {
@@ -211,9 +210,10 @@ async function handleEvolutionEvent(event: any) {
       if (conv.automation_status === 'idle') {
         const offHoursMsg = !isBusinessHour() ? await getSetting('automation_off_hours_message') : null;
         if (offHoursMsg) {
+          const { Evolution } = await import('../services/evolution.js');
           try {
             const number = phone.length <= 11 ? `55${phone}` : phone;
-            await Gateway.sendText({ number, text: offHoursMsg, instanceName });
+            await Evolution.sendText({ number, text: offHoursMsg, instanceName });
           } catch (e: any) {
             logger.error('failed to send off-hours message', { error: String(e?.message || e) });
           }
