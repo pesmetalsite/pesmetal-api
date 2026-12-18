@@ -62,6 +62,14 @@ add('listar_notificacoes','Listar notificações do usuário.','GET','/notificat
 add('ler_notificacao','Marcar notificação como lida.','POST','/notifications/{id}/read');
 add('ler_todas_notificacoes','Marcar todas como lidas.','POST','/notifications/read-all');
 add('consultar_perfil','Consultar perfil do usuário autorizado.','GET','/auth/me');
+add('criar_usuario','Criar usuário do painel. body: email, name, password, role (admin, gestor ou atendente).','POST','/auth/register',true,true);
+add('alterar_senha','Alterar a própria senha. body: current_password, new_password.','PUT','/auth/password',true,true);
+add('consultar_integracoes','Consultar configurações de integração (segredos são omitidos).','GET','/settings/integrations');
+add('url_webhook_whatsapp','Consultar a URL de webhook usada pelo WhatsApp.','GET','/whatsapp/webhook-url');
+add('mover_lead_kanban','Mover lead no Kanban. body: lead_id, stage_id.','POST','/kanban/move',true);
+add('selecionar_conta_meta_ads','Selecionar a conta de anúncios do Meta Ads. body: account (ID numérico).','POST','/meta-ads/select',true);
+add('notificar_orcamentos_expirando','Disparar notificações de orçamentos próximos da expiração.','POST','/quotes/expiring/notify');
+add('criar_automacoes_padrao','Criar as automações padrão do sistema.','POST','/automations/seed-defaults',false,true);
 
 const hints:Record<string,string>={
  criar_cliente:'body: name, phone (obrigatórios), email, company, document, address_line, address_city, address_state, address_zip.',
