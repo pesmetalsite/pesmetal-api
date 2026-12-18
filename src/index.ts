@@ -31,14 +31,22 @@ import { contactsRouter } from './routes/contacts.js';
 import { realtimeRouter } from './routes/realtime.js';
 import { migrateRouter } from './routes/migrate.js';
 
+import { spreadsheetsRouter, migrateSpreadsheets } from './routes/spreadsheets.js';
+import { mcpRouter, mcpKeysRouter, migrateMcp } from './routes/mcp.js';
+
 const PORT = parseInt(process.env.PORT || '4000');
 const START = Date.now();
 
 await migrate();
+await migrateSpreadsheets();
+await migrateMcp();
 await seedDefaults();
 await ensureAdminUser();
 
 const routes: Array<{ prefix: string; handler: (req: any, res: any, url: URL) => any; authRequired?: boolean }> = [
+  { prefix: '/mcp-keys', handler: mcpKeysRouter },
+  { prefix: '/mcp', handler: mcpRouter },
+  { prefix: '/spreadsheets', handler: spreadsheetsRouter },
   { prefix: '/webhook/', handler: webhookHandler },
   { prefix: '/instances', handler: instancesRouter },
   { prefix: '/public/', handler: publicRouter },
