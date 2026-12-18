@@ -172,7 +172,7 @@ export async function qe(sql: string, params: any[] = []): Promise<{ rowCount: n
   } else if (sqlite) {
     const stmt = sqlite.prepare(sql);
     const result = stmt.run(...normParams(params));
-    return { rowCount: result.changes };
+    return { rowCount: Number(result.changes) };
   }
   throw new Error('No database connection');
 }
