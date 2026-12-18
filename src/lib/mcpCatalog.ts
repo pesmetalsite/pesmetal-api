@@ -17,6 +17,17 @@ add('salvar_planilha','Salvar planilha com revisão atual. body: name,sheets,rev
 add('ler_celulas','Ler intervalo de células: query sheet,row,col,height,width (índices iniciados em zero). Máximo 300 linhas por consulta.','GET','/spreadsheets/{id}/cells',false,false,true);
 add('editar_celulas','Alterar até 500 células sem substituir a planilha. body: revision, sheet (índice zero), cells [{row,col,value}] (índices zero).','PATCH','/spreadsheets/{id}/cells',true);
 add('excluir_planilha','Excluir planilha. body: revision atual.','DELETE','/spreadsheets/{id}',true,true);
+add('adicionar_aba','Adicionar aba. body: revision, name (único, até 31), index opcional, ou duplicateOf (índice da aba a copiar).','POST','/spreadsheets/{id}/sheets',true);
+add('editar_aba','Renomear e/ou mover aba. body: revision, index, name e/ou toIndex.','PATCH','/spreadsheets/{id}/sheets',true);
+add('excluir_aba','Excluir aba (precisa restar ao menos uma). body: revision, index.','DELETE','/spreadsheets/{id}/sheets',true,true);
+add('formatar_celulas','Formatar intervalo. body: revision, sheet, row, col, height, width e format {bg,color,bold,align,num} (ou null para limpar a formatação).','PATCH','/spreadsheets/{id}/format',true);
+add('definir_largura_colunas','Largura das colunas. body: revision, sheet, widths [px 40-1000] ou col+width.','PATCH','/spreadsheets/{id}/widths',true);
+add('definir_lista','Lista de seleção numa célula. body: revision, sheet, row, col, options [strings] ou null para remover.','PATCH','/spreadsheets/{id}/dropdowns',true);
+add('congelar_linhas','Congelar linhas do topo. body: revision, sheet, rows (0 a 3).','PATCH','/spreadsheets/{id}/frozen',true);
+add('adicionar_linhas','Adicionar linhas ao fim da aba. body: revision, sheet, count.','POST','/spreadsheets/{id}/rows',true);
+add('adicionar_colunas','Adicionar colunas ao fim da aba. body: revision, sheet, count.','POST','/spreadsheets/{id}/columns',true);
+add('duplicar_planilha','Duplicar a planilha inteira. body: name opcional.','POST','/spreadsheets/{id}/duplicate',true);
+add('ordenar_intervalo','Ordenar linhas de um intervalo. body: revision, sheet, row, col, height, width, sortCol (absoluto, dentro do intervalo), dir asc|desc.','POST','/spreadsheets/{id}/sort',true);
 add('listar_conversas','Listar conversas WhatsApp; filtros, limit e offset na consulta.','GET','/whatsapp/conversations',false,false,true);
 add('abrir_conversa','Consultar conversa.','GET','/whatsapp/conversations/{id}');
 add('criar_conversa','Iniciar conversa com cliente.','POST','/whatsapp/conversations',true);
